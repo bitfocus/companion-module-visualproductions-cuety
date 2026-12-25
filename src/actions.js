@@ -57,7 +57,7 @@ export function setupActions(instance) {
 				choices: [
 					{ id: '1', label: 'On' },
 					{ id: '0', label: 'Off' },
-					{ id: '', label: 'No value (as in version 1)' },
+					{ id: '', label: 'No value (as in version 1, does nothing)' },
 				],
 			},
 		]),

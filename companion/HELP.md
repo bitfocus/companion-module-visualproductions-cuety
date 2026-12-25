@@ -47,5 +47,5 @@ And `blackout_mode`. The LPU-2 can't be asked for this, so it is empty until bla
 
 - Intensity and speed variables are always percentages. In version 1 they switched between percentages and fractions such as 0.5.
 - The Increase and Decrease Speed ready-made buttons now work. Existing ones are fixed automatically.
-- Flash Playback can be turned on and off. Existing flash buttons still send what they did before, so set them to On when pressed and Off when released.
+- Flash Playback can be turned on and off. The LPU-2 ignores what version 1 sent, so set existing flash buttons to On when pressed and Off when released.
 - The connection status now shows whether the LPU-2 is answering.

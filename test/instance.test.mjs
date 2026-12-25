@@ -153,6 +153,16 @@ test('feedbacks follow the LPU', async () => {
 	assert.equal(button(), true)
 })
 
+test('flash shows the playback running, and no cue when it stops', async () => {
+	// Without polling, as that would hide a wrong cue
+	const { t } = await startBoth({ poll: false })
+	await t.run('control_playback_flash', { index: 3, state: '1' })
+	await waitFor(() => t.variables.playback_active_3 === true && t.variables.playback_cue_3 === 1, 'the flash')
+	await t.run('control_playback_flash', { index: 3, state: '0' })
+	await waitFor(() => t.variables.playback_active_3 === false, 'the end of the flash')
+	assert.equal(t.variables.playback_cue_3, '-')
+})
+
 test('blackout toggles even when the LPU does not report it', async () => {
 	const { lpu, t } = await startBoth()
 	lpu.push = () => {}

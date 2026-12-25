@@ -15,7 +15,7 @@ export const commands = {
 	decreaseSpeed: (index, percent) => `pb${pad(index)}/sp=--${percent}`,
 	// Imitates the button in the Cuety app: a short press is Go, a long press releases the playback
 	button: (index, pressed) => `pb${pad(index)}/bu=${pressed ? 1 : 0}`,
-	// The manual lists a 0/1 parameter, but its example has none
+	// The manual's example has no value, but a real LPU-2 ignores that. It needs 1 or 0
 	flash: (index, state) => `pb${pad(index)}/fl${state === '' ? '' : `=${state}`}`,
 	release: (index) => `pb${pad(index)}/re`,
 	goForward: (index) => `pb${pad(index)}/go+`,
@@ -35,8 +35,8 @@ const percent = (value) => number(value, (n) => Math.round(n))
 // "All playbacks" messages use fractions, so convert them to match the single playback messages
 const fraction = (value) => number(value, (n) => Math.round(n * 100))
 const flag = (value) => number(value, (n) => n !== 0)
-// An inactive playback has cue "-" in "all" messages, and 0 in single ones
-const cue = (value) => (value === '-' ? '-' : number(value, (n) => (n === 0 ? '-' : n)))
+// An inactive playback has cue "-" in "all" messages, and 256 in single ones
+const cue = (value) => (value === '-' ? '-' : number(value, (n) => (n >= 1 && n <= CUE_COUNT ? n : '-')))
 
 function number(value, convert) {
 	const parsed = value.trim() === '' ? NaN : Number(value)
