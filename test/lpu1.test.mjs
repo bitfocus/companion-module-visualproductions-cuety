@@ -1,0 +1,357 @@
+import { afterEach, beforeEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import dgram from 'node:dgram'
+import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { appCommands, parseAppMessage, questions } from '../src/app-protocol.js'
+import { Module, assertDefinitionsAreValid, openPorts, startModule, waitFor } from './companion-host.mjs'
+import { fakeLpu1 } from './fake-lpu1.mjs'
+import { fakeLpu2 } from './fake-lpu2.mjs'
+
+Object.assign(Module.TIMING, { poll: 40, heartbeat: 60, reopen: 100, spacing: 1, retry: 60 })
+
+const cleanups = []
+let noPort
+beforeEach(async () => {
+	noPort = await freePort()
+	// Never use the real port: the Cuety app may be running on this computer
+	Module.APP.port = noPort
+})
+afterEach(async () => {
+	while (cleanups.length) await cleanups.pop()()
+	assert.equal(openPorts(), 0, 'the module left a port open')
+})
+
+async function freePort() {
+	const socket = dgram.createSocket('udp4')
+	socket.bind(0)
+	await once(socket, 'listening')
+	const { port } = socket.address()
+	await new Promise((resolve) => socket.close(resolve))
+	return port
+}
+
+async function appLpu(options) {
+	const lpu = await fakeLpu1(options)
+	cleanups.push(() => lpu.close())
+	Module.APP.port = lpu.port
+	return lpu
+}
+
+async function start(config) {
+	const t = await startModule({
+		config: { host: '127.0.0.1', port: noPort, localPort: await freePort(), poll: true, ...config },
+	})
+	cleanups.push(async () => {
+		await t.destroy()
+		await sleep(5)
+	})
+	return t
+}
+
+async function startLpu1(config, prepare = () => {}) {
+	const lpu = await appLpu()
+	prepare(lpu)
+	const t = await start(config)
+	await waitFor(() => t.status() === 'ok', 'the connection')
+	await waitFor(() => t.variables.playback_name_64 === 'Look 64' && t.variables.playback_speed_64 !== '', 'everything')
+	return { lpu, t }
+}
+
+const hexFloat = (value) => {
+	const data = Buffer.alloc(4)
+	data.writeFloatLE(value)
+	return data.toString('hex')
+}
+
+const lastCommand = async (lpu, expected) =>
+	waitFor(() => lpu.commands().at(-1) === expected, `${expected}, got ${lpu.commands().at(-1)}`)
+
+test('builds the same messages as the Cuety app', () => {
+	// As recorded, apart from the counter
+	const cases = [
+		[appCommands.button(7, true), '2902220006000000 0000ffff0400 0000 00000000 01000000'],
+		[appCommands.button(23, false), '2902220016000000 0000ffff0400 0000 00000000 00000000'],
+		[appCommands.setIntensity(7, 100), '2903180006000000 0000ffff0400 0000 00000000 0000803f'],
+		[appCommands.setSpeed(7, -100), '2903160006000000 0000ffff0400 0000 00000000 000080bf'],
+		[appCommands.release(7), '291d420006000000 0000ffff0000 0000 00000000'],
+		[appCommands.releaseAll(), '281d420000000000 0000ffff0000 0000 00000000'],
+		[appCommands.toggleBlackout(), '281d4e0000000000 0000ffff0000 0000 00000000'],
+		[questions.blackout(), '281d4f0000000000 0000ffff0000 0000 00000000'],
+		[questions.name(2), '291d050001000000 0000ffff0000 0000 00000000'],
+	]
+	for (const [message, expected] of cases) {
+		assert.notEqual(message.readUInt16LE(14), 0)
+		message.writeUInt16LE(0, 14)
+		assert.equal(message.toString('hex'), expected.replaceAll(' ', ''))
+	}
+})
+
+test('reads what a real LPU answers', () => {
+	const read = (hex) => parseAppMessage(Buffer.from(hex.replaceAll(' ', ''), 'hex'))
+	const change = (property, value, index = 7) => ({ property, index, value })
+	const pushed = (field, value, type = '81') =>
+		read(`29${type}${field}00 0600 00000000 0000 0400 0000 00000000 ${value}`)
+	const properties = (value) => read(`290130000600 00000000 ffff 0400 1000 00000000 ${value}`)
+
+	const state = (name) => [change('state', name), change('active', ['starting', 'running', 'stopping'].includes(name))]
+	assert.deepEqual(properties('020101ff'), [...state('stopped'), change('cue', '-'), change('cues', 1)])
+	assert.deepEqual(properties('02030100'), [...state('running'), change('cue', 1), change('cues', 1)])
+	// Settings in the high half, and an unused playback that says cue 0
+	assert.deepEqual(properties('002118ff'), [...state('stopped'), change('cue', '-'), change('cues', 24)])
+	assert.deepEqual(properties('02000000'), [...state('empty'), change('cue', '-'), change('cues', 0)])
+
+	assert.deepEqual(pushed('24', '02000000'), state('starting'))
+	assert.deepEqual(pushed('24', '03000000'), state('running'))
+	assert.deepEqual(pushed('24', '04000000'), state('stopping'))
+	assert.deepEqual(pushed('24', '01000000'), state('stopped'))
+	assert.deepEqual(pushed('24', '09000000'), [])
+	assert.deepEqual(pushed('2f', '00000000'), [change('cue', 1)])
+	assert.deepEqual(pushed('2f', 'ff000000'), [change('cue', '-')])
+	assert.deepEqual(pushed('50', '01000000', '82'), [change('button', true)])
+	assert.deepEqual(read('28024f00000000000000ffff040001000000000001000000'), [{ property: 'blackout', value: true }])
+
+	for (const junk of [
+		'',
+		'29',
+		'2901',
+		'29'.repeat(20),
+		'29030000000000000000ffff040001000000000000',
+		'ff'.repeat(24),
+	]) {
+		assert.deepEqual(read(junk), [])
+	}
+})
+
+test('finds an LPU-1 by itself, and only offers what it can do', async () => {
+	const { t } = await startLpu1()
+	await assertDefinitionsAreValid(t)
+	assert.ok(t.logs.some(({ message }) => message === 'Found an LPU-1'))
+	assert.ok(!('playback_jump' in t.actions) && !('control_playback_flash' in t.actions))
+	assert.ok(!('playback_flash' in t.presets) && !('playback_forward' in t.presets))
+	assert.ok('control_playback_go' in t.actions && 'playback_go' in t.presets)
+})
+
+test('shows an LPU-1 that already has something running', async () => {
+	const { t } = await startLpu1({}, (lpu) => {
+		Object.assign(lpu.playbacks[6], { state: 3, cue: 2, in: 0.5, sp: -0.1 })
+		lpu.blackout = 1
+	})
+	assert.equal(t.variables.playback_name_7, 'Look 7')
+	assert.equal(t.variables.playback_active_7, true)
+	assert.equal(t.variables.playback_cue_7, 3)
+	assert.equal(t.variables.playback_intensity_7, 50)
+	assert.equal(t.variables.playback_speed_7, -10)
+	assert.equal(t.variables.blackout_mode, true)
+	assert.equal(t.variables.playback_active_8, false)
+	assert.equal(t.variables.playback_cue_8, '-')
+})
+
+test('controls an LPU-1', async () => {
+	const { lpu, t } = await startLpu1()
+	const cases = [
+		['control_playback_button_on', { index: 7 }, '29 22 7 01000000'],
+		['control_playback_button_off', { index: 7 }, '29 22 7 00000000'],
+		['set_intensity', { index: 7, intensity: 50 }, '29 18 7 0000003f'],
+		['set_speed', { index: 7, speed: -50 }, '29 16 7 000000bf'],
+		['release_playback', { index: 7 }, '29 42 7'],
+		['release_all', {}, '28 42 1'],
+	]
+	for (const [actionId, options, expected] of cases) {
+		await t.run(actionId, options)
+		await lastCommand(lpu, expected)
+	}
+	await waitFor(() => t.variables.playback_intensity_7 === 50 && t.variables.playback_speed_7 === -50, 'the levels')
+})
+
+test('follows an LPU-1 live, without polling', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	const active = await t.feedback('playback_active', { index: 2 })
+	lpu.setState(2, 2, 0)
+	await waitFor(() => active() && t.variables.playback_cue_2 === 1, 'the start')
+	lpu.setState(2, 1, 0xff)
+	await waitFor(() => !active() && t.variables.playback_cue_2 === '-', 'the end')
+})
+
+test('quick steps on an LPU-1 add up, and stop at the limits', async () => {
+	const { lpu, t } = await startLpu1({}, (l) => (l.playbacks[2].in = 0.5))
+	for (let i = 0; i < 8; i++) {
+		await t.run('increment_intensity', { index: 3, intensity: 5 })
+		await sleep(3)
+	}
+	assert.equal(t.variables.playback_intensity_3, 90)
+	await waitFor(() => Math.round(lpu.playbacks[2].in * 100) === 90, 'the steps')
+	await t.run('increment_intensity', { index: 3, intensity: 50 })
+	await waitFor(() => lpu.playbacks[2].in === 1, 'full')
+	await t.run('decrement_speed', { index: 3, speed: 30 })
+	await waitFor(() => Math.round(lpu.playbacks[2].sp * 100) === -30, 'the speed')
+})
+
+test('shows the real speed when the Cuety app rounds it straight away, without polling', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	await t.run('set_speed', { index: 7, speed: -21 })
+	await lastCommand(lpu, `29 16 7 ${hexFloat(-0.21)}`)
+	// As the app does, through the LPU
+	const app = dgram.createSocket('udp4')
+	app.send(appCommands.setSpeed(7, -20), lpu.port, '127.0.0.1')
+	await waitFor(() => lpu.playbacks[6].sp > -0.205, 'the app')
+	app.close()
+	assert.equal(t.variables.playback_speed_7, -21)
+	await waitFor(() => t.variables.playback_speed_7 === -20, 'the rounded speed')
+})
+
+test('blackout on an LPU-1 is only toggled when needed', async () => {
+	const { lpu, t } = await startLpu1()
+	const toggles = () => lpu.commands().filter((c) => c === '28 4e 1').length
+	await t.run('set_blackout', { blackout: '0' })
+	await t.run('set_blackout', { blackout: '1' })
+	await t.run('set_blackout', { blackout: '1' })
+	await waitFor(() => lpu.blackout === 1, 'blackout')
+	await sleep(30)
+	assert.equal(toggles(), 1)
+	await t.run('toggle_blackout')
+	await waitFor(() => lpu.blackout === 0, 'the end of blackout')
+	assert.equal(toggles(), 2)
+})
+
+test('polling finds changes an LPU-1 did not report', async () => {
+	const { lpu, t } = await startLpu1()
+	lpu.silent = true
+	lpu.playbacks[9].name = 'Renamed'
+	lpu.setState(10, 3, 0)
+	lpu.blackout = 1
+	await waitFor(() => t.variables.playback_name_10 === 'Renamed' && t.variables.playback_active_10 === true, 'it')
+	await waitFor(() => t.variables.blackout_mode === true, 'blackout')
+})
+
+for (const poll of [true, false]) {
+	test(`reports an LPU-1 that goes away and comes back, with polling ${poll ? 'on' : 'off'}`, async () => {
+		const { lpu, t } = await startLpu1({ poll })
+		lpu.online = false
+		await waitFor(() => t.status() === 'connection_failure', 'the failure')
+		lpu.playbacks[4].in = 0.8
+		lpu.online = true
+		await waitFor(() => t.status() === 'ok', 'the recovery')
+		await waitFor(() => t.variables.playback_intensity_5 === 80, 'the state missed while away')
+	})
+}
+
+test('an LPU-2 also gives its names and blackout state', async () => {
+	const app = await appLpu({ label: 'LPU-2' })
+	app.blackout = 1
+	app.playbacks[0].in = 0.33
+	const lpu = await fakeLpu2()
+	cleanups.push(() => lpu.close())
+	const t = await start({ port: lpu.port })
+	await waitFor(() => t.variables.playback_name_64 === 'Look 64', 'the names')
+	await waitFor(() => t.variables.blackout_mode === true, 'blackout')
+	assert.ok(t.logs.some(({ message }) => message === 'Found an LPU-2'))
+	assert.ok('playback_jump' in t.actions)
+	// Everything else comes from the documented protocol
+	assert.equal(t.variables.playback_intensity_1, 0)
+	await t.run('set_intensity', { index: 1, intensity: 40 })
+	await waitFor(() => lpu.commands().at(-1) === 'pb01/in=40', 'the documented command')
+	assert.deepEqual(app.commands(), [])
+})
+
+test('an LPU-1 replaced by an LPU-2 is recognized', async () => {
+	const lpu2 = await fakeLpu2()
+	cleanups.push(() => lpu2.close())
+	lpu2.online = false
+	const { lpu, t } = await startLpu1({ port: lpu2.port })
+	assert.ok(!('playback_jump' in t.actions))
+	lpu.online = false
+	await waitFor(() => t.status() === 'connection_failure', 'the failure')
+	lpu2.online = true
+	await waitFor(() => t.status() === 'ok', 'the recovery')
+	assert.ok('playback_jump' in t.actions)
+})
+
+test('says so when the device can not be controlled', async () => {
+	await appLpu({ label: 'LPU-2' })
+	const a = await start()
+	await waitFor(() => a.status() === 'connection_failure', 'the failure')
+	assert.equal(a.statuses.at(-1).message, `The LPU-2 at 127.0.0.1 does not answer on port ${noPort}`)
+	await appLpu({ label: 'CueCore3' })
+	const b = await start()
+	await waitFor(() => b.status() === 'connection_failure', 'the failure')
+	assert.equal(b.statuses.at(-1).message, '127.0.0.1 is a CueCore3, not an LPU-1 or LPU-2')
+})
+
+test('sums up which playbacks are active', async () => {
+	const { lpu, t } = await startLpu1()
+	const any = await t.feedback('any_active')
+	assert.deepEqual([t.variables.active_count, t.variables.active_playbacks, any()], [0, '', false])
+	assert.equal(t.variables.lpu_model, 'LPU-1')
+	lpu.playbacks[6].name = ''
+	await waitFor(() => t.variables.playback_name_7 === '', 'the name to go')
+	lpu.setState(12, 3, 0)
+	lpu.setState(7, 2, 0)
+	await waitFor(() => t.variables.active_count === 2 && any(), 'both')
+	assert.equal(t.variables.active_playbacks, '7, 12')
+	assert.equal(t.variables.active_names, 'Playback 7, Look 12')
+	lpu.setState(7, 1, 0xff)
+	lpu.setState(12, 1, 0xff)
+	await waitFor(() => t.variables.active_count === 0 && !any(), 'neither')
+	assert.equal(t.variables.active_names, '')
+})
+
+test('feedbacks show the state, the cue and any value', async () => {
+	const { lpu, t } = await startLpu1()
+	const starting = await t.feedback('playback_state', { index: 2, state: 'starting' })
+	const stopped = await t.feedback('playback_state', { index: 2, state: 'stopped' })
+	const third = await t.feedback('playback_cue', { index: 2, cue: 3 })
+	const name = await t.feedback('playback_value', { index: 2 })
+	const level = await t.feedback('playback_value', { index: 2, property: 'intensity' })
+	assert.deepEqual([starting(), stopped(), third(), name(), level()], [false, true, false, 'Look 2', 100])
+	lpu.setState(2, 2, 2)
+	await t.run('set_intensity', { index: 2, intensity: 25 })
+	await waitFor(() => starting() && !stopped() && third() && level() === 25, 'the changes')
+})
+
+test('toggling starts a playback, and releases it when it is active', async () => {
+	const { lpu, t } = await startLpu1()
+	await t.run('playback_toggle', { index: 4 })
+	await waitFor(() => t.variables.playback_state_4 === 'starting', 'the start')
+	assert.deepEqual(lpu.commands(), ['29 22 4 01000000', '29 22 4 00000000'])
+	await t.run('playback_toggle', { index: 4 })
+	await waitFor(() => t.variables.playback_state_4 === 'stopped', 'the release')
+	assert.equal(lpu.commands().at(-1), '29 42 4')
+	// Pressing it while it fades out brings it back
+	lpu.setState(4, 4, 0)
+	await waitFor(() => t.variables.playback_state_4 === 'stopping', 'the fade')
+	await t.run('playback_toggle', { index: 4 })
+	await lastCommand(lpu, '29 22 4 00000000')
+})
+
+test('the preset list shows the names of the playbacks', async () => {
+	const { t } = await startLpu1()
+	const names = () => t.structure.find(({ id }) => id === 'playbacks').definitions[0].templateValues
+	await waitFor(() => names()[6].name === '7: Look 7', 'the names')
+})
+
+test('many commands at once are spaced out, before any questions', async () => {
+	const lpu = await appLpu()
+	Object.assign(Module.TIMING, { spacing: 10 })
+	cleanups.push(() => Object.assign(Module.TIMING, { spacing: 1 }))
+	const t = await start()
+	await waitFor(() => t.status() === 'ok', 'the connection')
+	lpu.received.length = 0
+	const started = Date.now()
+	await Promise.all(Array.from({ length: 10 }, (_, i) => t.run('release_playback', { index: i + 1 })))
+	await waitFor(() => lpu.commands().length === 10, 'all of them')
+	assert.ok(Date.now() - started >= 80, `took ${Date.now() - started} ms`)
+	// The first question may already have been on its way
+	assert.ok(lpu.received.slice(1, 10).every((text) => text.startsWith('29 42')))
+})
+
+test('questions that get lost are asked again', async () => {
+	const lpu = await appLpu()
+	lpu.loses = (count) => count < 200 && count % 3 === 0
+	const t = await start({ poll: false })
+	await waitFor(
+		() => Object.entries(t.variables).every(([id, value]) => value !== '' || /button|active_/.test(id)),
+		'everything, despite the losses',
+	)
+	assert.equal(t.variables.playback_name_64, 'Look 64')
+})

@@ -4,7 +4,7 @@
 	"id": "visualproductions-cuety",
 	"name": "visualproductions-cuety",
 	"shortname": "cuety",
-	"description": "Module for controlling the Visual Productions Cuety LPU-2",
+	"description": "Module for controlling the Visual Productions Cuety LPU-1 and LPU-2",
 	"version": "0.0.0",
 	"license": "MIT",
 	"repository": "git+https://github.com/bitfocus/companion-module-visualproductions-cuety.git",
@@ -23,6 +23,6 @@
 		"entrypoint": "../src/main.js"
 	},
 	"manufacturer": "Visual Productions",
-	"products": ["Cuety LPU-2"],
+	"products": ["Cuety LPU-1", "Cuety LPU-2"],
 	"keywords": ["Lighting", "DMX", "Cuety", "LPU"]
 }

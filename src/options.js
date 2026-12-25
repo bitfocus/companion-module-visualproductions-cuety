@@ -1,4 +1,4 @@
-import { PLAYBACK_COUNT } from './protocol.js'
+import { CUE_COUNT, PLAYBACK_COUNT } from './protocol.js'
 
 /** The playback number, used by most actions and feedbacks */
 export function playbackOption() {
@@ -16,4 +16,8 @@ export function playbackOption() {
 
 export function percentOption(id, label, { min, max = 100, default: value }) {
 	return { type: 'number', label, id, min, max, default: value, step: 1, range: true, asInteger: true }
+}
+
+export function cueOption(id) {
+	return { type: 'number', label: 'Cue', id, min: 1, max: CUE_COUNT, default: 1, step: 1, asInteger: true }
 }

@@ -1,27 +1,38 @@
 import { isIPv4 } from 'node:net'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { InstanceBase, InstanceStatus, Regex } from '@companion-module/base'
-import { setupActions } from './actions.js'
-import { Connection, TIMING } from './connection.js'
-import { setupFeedbacks } from './feedbacks.js'
+import { SHORT_PRESS, setupActions } from './actions.js'
+import { APP, appCommands } from './app-protocol.js'
+import { Connection, LPU1, LPU2, TIMING } from './connection.js'
+import { feedbacksFor, setupFeedbacks } from './feedbacks.js'
 import { setupPresets } from './presets.js'
-import { commands, parseMessage } from './protocol.js'
+import { commands } from './protocol.js'
 import { DEFAULT_LOCAL_PORT, upgradeScripts } from './upgrades.js'
-import { setupVariables, variableId } from './variables.js'
+import { setupVariables, summary, variableId } from './variables.js'
 
 export const UpgradeScripts = upgradeScripts
 
-// The feedbacks that show each property
-const FEEDBACKS = { blackout: 'blackout_mode', button: 'playback_button', active: 'playback_active' }
+// Ignore what the LPU reports about something for this long after changing it, in milliseconds. That may have been sent
+// before the change arrived, and would undo it in the next step of a quickly turned knob
+const SETTLE = 300
+
+const PRESET_DELAY = 500
 
 const isPort = (value) => Number.isInteger(value) && value >= 1 && value <= 65535
 
 export default class CuetyInstance extends InstanceBase {
 	// Lets the tests run faster
 	static TIMING = TIMING
+	static APP = APP
 
 	// The latest state from the LPU, by variable id
 	state = {}
+	// Which model was found. Until then, offer everything an LPU-2 can do
+	model = LPU2
+	// When this module last changed something itself, by variable id
+	#changed = new Map()
+	#presetTimer
+	// Levels to read back once they have settled, by variable id
+	#readBack = new Map()
 	// Playback buttons this module is holding down, by playback index
 	#held = new Map()
 
@@ -47,6 +58,7 @@ export default class CuetyInstance extends InstanceBase {
 		if (host !== config.host) {
 			// This may be a different LPU, so forget the old one's state
 			this.state = {}
+			this.#changed.clear()
 			setupVariables(this)
 			this.checkAllFeedbacks()
 		}
@@ -54,6 +66,7 @@ export default class CuetyInstance extends InstanceBase {
 	}
 
 	async destroy() {
+		clearTimeout(this.#presetTimer)
 		await this.#disconnect()
 	}
 
@@ -81,15 +94,33 @@ export default class CuetyInstance extends InstanceBase {
 			port,
 			localPort,
 			poll: Boolean(poll),
-			onMessage: (message) => this.applyChanges(parseMessage(message)),
+			onModel: (model) => this.#setModel(model),
+			onChanges: (changes) => this.#onChanges(changes),
 		})
 	}
 
+	get commands() {
+		return this.model === LPU1 ? appCommands : commands
+	}
+
+	#setModel(model) {
+		this.log('info', `Found an ${model}`)
+		this.state.lpu_model = model
+		this.setVariableValues({ lpu_model: model })
+		if (this.model === model) return
+		this.model = model
+		// The LPU-1 can't do everything
+		setupActions(this)
+		setupPresets(this)
+	}
+
 	async #disconnect() {
-		// Don't leave a button held down on the LPU. Closing the port straight away would lose the message
+		this.#readBack.forEach((timer) => clearTimeout(timer))
+		this.#readBack.clear()
+		// Don't leave a button held down on the LPU
 		if (this.#held.size > 0) {
 			for (const index of [...this.#held.keys()]) this.#letGo(index)
-			await sleep(50)
+			await this.connection?.finish()
 		}
 		this.connection?.close()
 		this.connection = undefined
@@ -104,7 +135,7 @@ export default class CuetyInstance extends InstanceBase {
 	pressButton(index, duration) {
 		// If it is still held from a previous press, finish that one first
 		if (this.#held.has(index)) this.#letGo(index)
-		this.send(commands.button(index, true))
+		this.send(this.commands.button(index, true))
 		this.#held.set(
 			index,
 			setTimeout(() => this.#letGo(index), duration),
@@ -114,28 +145,102 @@ export default class CuetyInstance extends InstanceBase {
 	#letGo(index) {
 		clearTimeout(this.#held.get(index))
 		this.#held.delete(index)
-		this.send(commands.button(index, false))
+		this.send(this.commands.button(index, false))
+	}
+
+	/** Release a playback that is active, or start it */
+	togglePlayback(index) {
+		const isActive = this.state[variableId('active', index)] === true
+		const isStopping = this.state[variableId('state', index)] === 'stopping'
+		if (isActive && !isStopping) this.send(this.commands.release(index))
+		else this.pressButton(index, SHORT_PRESS)
 	}
 
 	setBlackout(on) {
-		this.send(commands.blackout(on))
-		// The state can't be asked for, so remember it in case the LPU doesn't report it
-		if (this.connection?.isOnline) this.applyChanges([{ property: 'blackout', value: on }])
+		if (this.model === LPU1) {
+			// It can only be toggled
+			if (this.state.blackout_mode === undefined) {
+				this.log('warn', 'Blackout not changed: the LPU-1 has not reported whether it is on')
+				return
+			}
+			if (this.state.blackout_mode === on) return
+			this.send(this.commands.toggleBlackout())
+		} else {
+			this.send(this.commands.blackout(on))
+		}
+		this.#assume('blackout', undefined, on)
+	}
+
+	/** Change a playback's intensity or speed by an amount, for an LPU that can only be given the new value */
+	stepLevel(property, index, amount) {
+		const current = this.state[variableId(property, index)]
+		if (current === undefined) {
+			this.log('warn', `Playback ${index} not changed: the LPU has not reported its ${property}`)
+			return
+		}
+		const value = Math.min(Math.max(current + amount, property === 'speed' ? -100 : 0), 100)
+		this.setLevel(property, index, value)
+	}
+
+	setLevel(property, index, value) {
+		const command = property === 'speed' ? this.commands.setSpeed : this.commands.setIntensity
+		this.send(command(index, value))
+		if (this.model !== LPU1) return
+		this.#assume(property, index, value)
+		// The Cuety app may round it, and reports about that are ignored until it has settled
+		const id = variableId(property, index)
+		clearTimeout(this.#readBack.get(id))
+		this.#readBack.set(
+			id,
+			setTimeout(() => {
+				this.#readBack.delete(id)
+				this.connection?.read(property, index)
+			}, SETTLE + 50),
+		)
+	}
+
+	/** Show a change straight away, without waiting for the LPU to report it */
+	#assume(property, index, value) {
+		if (!this.connection?.isOnline) return
+		this.#changed.set(variableId(property, index), Date.now())
+		this.applyChanges([{ property, index, value }])
+	}
+
+	#onChanges(changes) {
+		const now = Date.now()
+		this.applyChanges(
+			changes.filter(({ property, index }) => !(now - this.#changed.get(variableId(property, index)) < SETTLE)),
+		)
 	}
 
 	/** Update the variables and feedbacks from changes reported by the LPU */
 	applyChanges(changes) {
 		const values = {}
 		const feedbacks = new Set()
+		const properties = new Set()
 		for (const { property, index, value } of changes) {
 			const id = variableId(property, index)
 			if (this.state[id] === value) continue
 			this.state[id] = value
 			values[id] = value
-			if (FEEDBACKS[property]) feedbacks.add(FEEDBACKS[property])
+			for (const feedback of feedbacksFor(property)) feedbacks.add(feedback)
+			properties.add(property)
 		}
-		if (Object.keys(values).length > 0) this.setVariableValues(values)
+		if (properties.size === 0) return
+		if (properties.has('active') || properties.has('name')) {
+			for (const [id, value] of Object.entries(summary(this.state))) {
+				if (this.state[id] !== value) values[id] = this.state[id] = value
+			}
+		}
+		this.setVariableValues(values)
+		if (properties.has('name')) this.#updatePresetNames()
 		if (feedbacks.size > 0) this.checkFeedbacks(...feedbacks)
+	}
+
+	/** Show the playbacks' names in the list of presets. The names arrive one by one, so wait for the rest */
+	#updatePresetNames() {
+		clearTimeout(this.#presetTimer)
+		this.#presetTimer = setTimeout(() => setupPresets(this), PRESET_DELAY)
 	}
 
 	getConfigFields() {
@@ -143,7 +248,8 @@ export default class CuetyInstance extends InstanceBase {
 			{
 				type: 'textinput',
 				id: 'host',
-				label: 'LPU-2 IP address',
+				label: 'IP address',
+				tooltip: 'The address of the LPU-1 or LPU-2. The module finds out which one it is',
 				width: 6,
 				regex: Regex.IP,
 			},
@@ -151,6 +257,7 @@ export default class CuetyInstance extends InstanceBase {
 				type: 'number',
 				id: 'port',
 				label: 'LPU-2 port',
+				tooltip: 'Not used for an LPU-1',
 				width: 6,
 				default: 7000,
 				min: 1,
@@ -160,7 +267,7 @@ export default class CuetyInstance extends InstanceBase {
 				type: 'checkbox',
 				id: 'poll',
 				label: 'Poll for active cue and other updates',
-				tooltip: 'Ask the LPU-2 for its state every second',
+				tooltip: 'Ask the LPU for its state every second',
 				width: 6,
 				default: true,
 			},
@@ -169,7 +276,7 @@ export default class CuetyInstance extends InstanceBase {
 				id: 'localPort',
 				label: 'Local port',
 				tooltip:
-					'The port on this computer that the LPU-2 answers to. Several connections can use the same one. Only change it if another program uses it',
+					'The port on this computer that the LPU answers to. Several connections can use the same one. Only change it if another program uses it',
 				width: 6,
 				default: DEFAULT_LOCAL_PORT,
 				min: 1,

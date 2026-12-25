@@ -1,41 +1,87 @@
-import { percentOption, playbackOption } from './options.js'
-import { CUE_COUNT, commands } from './protocol.js'
+import { LPU1 } from './connection.js'
+import { cueOption, percentOption, playbackOption } from './options.js'
 
-// How long to hold a playback's button: a short press is Go, a long one releases the playback
-const SHORT_PRESS = 500
-const LONG_PRESS = 1000
+// How long to hold a playback's button: a short press is Go, a long one releases the playback.
+// Go only happens when the button is let go, so don't make it wait
+export const SHORT_PRESS = 100
+// The LPU counts 1 second, so hold it a little longer
+const LONG_PRESS = 1250
+
+// The Cuety app has no buttons for these, so it isn't known how to ask an LPU-1 for them
+const LPU2_ONLY = [
+	'control_playback_flash',
+	'playback_goforward',
+	'playback_goback',
+	'playback_jump',
+	'set_all_intensity',
+	'set_all_speed',
+]
+
+export const isAvailable = (instance, actionId) => instance.model !== LPU1 || !LPU2_ONLY.includes(actionId)
 
 export function setupActions(instance) {
+	const { commands } = instance
 	// An action on one playback that sends a single command
 	const playbackAction = (name, command, options = []) => ({
 		name,
 		options: [playbackOption(), ...options],
 		callback: ({ options }) => instance.send(command(Number(options.index), options)),
 	})
+	const levelAction = (name, property, option) => ({
+		name,
+		options: [playbackOption(), option],
+		callback: ({ options }) => instance.setLevel(property, Number(options.index), options[property]),
+	})
+	const stepAction = (name, property, direction, command, option) => ({
+		name,
+		options: [playbackOption(), option],
+		callback: ({ options }) => {
+			const index = Number(options.index)
+			// Only the LPU-2 can do the sum itself
+			if (instance.model === LPU1) instance.stepLevel(property, index, direction * options[property])
+			else instance.send(command(index, options[property]))
+		},
+	})
 
-	instance.setActionDefinitions({
-		set_intensity: playbackAction('Set Playback Intensity', (i, o) => commands.setIntensity(i, o.intensity), [
+	const definitions = {
+		set_intensity: levelAction(
+			'Set Playback Intensity',
+			'intensity',
 			percentOption('intensity', 'Intensity (%)', { min: 0, default: 50 }),
-		]),
-		increment_intensity: playbackAction(
+		),
+		increment_intensity: stepAction(
 			'Increase Playback Intensity',
-			(i, o) => commands.increaseIntensity(i, o.intensity),
-			[percentOption('intensity', 'Increase by (%)', { min: -100, default: 10 })],
+			'intensity',
+			1,
+			commands.increaseIntensity,
+			percentOption('intensity', 'Increase by (%)', { min: -100, default: 10 }),
 		),
-		decrement_intensity: playbackAction(
+		decrement_intensity: stepAction(
 			'Decrease Playback Intensity',
-			(i, o) => commands.decreaseIntensity(i, o.intensity),
-			[percentOption('intensity', 'Decrease by (%)', { min: -100, default: 10 })],
+			'intensity',
+			-1,
+			commands.decreaseIntensity,
+			percentOption('intensity', 'Decrease by (%)', { min: -100, default: 10 }),
 		),
-		set_speed: playbackAction('Set Playback Speed', (i, o) => commands.setSpeed(i, o.speed), [
+		set_speed: levelAction(
+			'Set Playback Speed',
+			'speed',
 			percentOption('speed', 'Speed (%)', { min: -100, default: 10 }),
-		]),
-		increment_speed: playbackAction('Increase Playback Speed', (i, o) => commands.increaseSpeed(i, o.speed), [
+		),
+		increment_speed: stepAction(
+			'Increase Playback Speed',
+			'speed',
+			1,
+			commands.increaseSpeed,
 			percentOption('speed', 'Increase by (%)', { min: -100, default: 10 }),
-		]),
-		decrement_speed: playbackAction('Decrease Playback Speed', (i, o) => commands.decreaseSpeed(i, o.speed), [
+		),
+		decrement_speed: stepAction(
+			'Decrease Playback Speed',
+			'speed',
+			-1,
+			commands.decreaseSpeed,
 			percentOption('speed', 'Decrease by (%)', { min: -100, default: 10 }),
-		]),
+		),
 		control_playback_button_on: playbackAction('Playback Button: Press and Hold', (i) => commands.button(i, true)),
 		control_playback_button_off: playbackAction('Playback Button: Let Go', (i) => commands.button(i, false)),
 		control_playback_go: {
@@ -47,6 +93,12 @@ export function setupActions(instance) {
 			name: 'Playback Button: Long Press (Release)',
 			options: [playbackOption()],
 			callback: ({ options }) => instance.pressButton(Number(options.index), LONG_PRESS),
+		},
+		playback_toggle: {
+			name: 'Start or Release Playback',
+			description: 'Releases the playback when it is active, and starts it otherwise',
+			options: [playbackOption()],
+			callback: ({ options }) => instance.togglePlayback(Number(options.index)),
 		},
 		control_playback_flash: playbackAction('Flash Playback', (i, o) => commands.flash(i, o.state), [
 			{
@@ -64,9 +116,7 @@ export function setupActions(instance) {
 		release_playback: playbackAction('Release Playback', commands.release),
 		playback_goforward: playbackAction('Playback Go Forward', commands.goForward),
 		playback_goback: playbackAction('Playback Go Back', commands.goBack),
-		playback_jump: playbackAction('Playback Jump to Cue', (i, o) => commands.jump(i, o.value), [
-			{ type: 'number', label: 'Cue', id: 'value', min: 1, max: CUE_COUNT, default: 1, step: 1, asInteger: true },
-		]),
+		playback_jump: playbackAction('Playback Jump to Cue', (i, o) => commands.jump(i, o.value), [cueOption('value')]),
 		set_all_intensity: {
 			name: 'Set All Intensity',
 			options: [
@@ -125,5 +175,8 @@ export function setupActions(instance) {
 			options: [],
 			callback: () => instance.setBlackout(instance.state.blackout_mode !== true),
 		},
-	})
+	}
+	instance.setActionDefinitions(
+		Object.fromEntries(Object.entries(definitions).filter(([actionId]) => isAvailable(instance, actionId))),
+	)
 }

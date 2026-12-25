@@ -1,5 +1,10 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { InstanceStatus } from '@companion-module/base'
-import { STATUS_QUERIES, commands } from './protocol.js'
+import { APP, IDENTIFY, messageNumber, parseAppMessage, parseModel, questions, renumber } from './app-protocol.js'
+import { PLAYBACK_COUNT, STATUS_QUERIES, commands, parseMessage } from './protocol.js'
+
+export const LPU1 = 'LPU-1'
+export const LPU2 = 'LPU-2'
 
 export const TIMING = {
 	// How often to ask for the state, or only whether the LPU is there when polling is off
@@ -10,14 +15,27 @@ export const TIMING = {
 	heartbeatMisses: 3,
 	// Wait this long before opening the port again after an error
 	reopen: 5000,
+	// Time between messages. An LPU loses some when more than about five arrive together
+	spacing: 15,
+	// Ask again when there is no answer after this long
+	retry: 400,
 }
+// How many playbacks to check each time when polling
+const GROUP = 4
+const MAX_TRIES = 4
+
+// What only the app's protocol tells about an LPU-2
+const APP_ONLY = ['name', 'state', 'cues', 'blackout']
 
 /**
- * The UDP connection to an LPU-2.
+ * The UDP connection to an LPU. It finds out by itself which model it is.
  *
- * The LPU-2 sends changes to the last clients it heard from, but only remembers four (by address and port)
- * until it is power cycled. So always send from the same port, or every restart would take up another place.
- * Companion shares that port between connections, so several LPUs can be used at once.
+ * An LPU-2 is controlled through its documented protocol. It sends changes to the last clients it heard from there,
+ * but only remembers four (by address and port) until it is power cycled. So always send from the same port, or every
+ * restart would take up another place. Companion shares that port between connections, so several LPUs can be used.
+ *
+ * An LPU-1 only has the protocol of the Cuety app. The LPU-2 has that too, and it is used for what the documented one
+ * can't tell: names, cue counts, whether a playback is starting or stopping, and the blackout state.
  */
 export class Connection {
 	#instance
@@ -29,8 +47,19 @@ export class Connection {
 	#reopenTimer
 	#unanswered = 0
 	#status
+	// Set once it answers in the way that model is controlled
+	#model
+	// What it calls itself, even if it can't be controlled
+	#label
+	#nextRead = 1
+	// Messages waiting to be sent. Commands go before questions
+	#commands = []
+	#questions = []
+	#sendTimer
+	// Questions to the app's port that weren't answered yet, by their number
+	#asked = new Map()
 
-	/** options: host, port, localPort, poll, onMessage(text) */
+	/** options: host, port, localPort, poll, onModel(model), onChanges(changes) */
 	constructor(instance, options) {
 		this.#instance = instance
 		this.#options = options
@@ -43,38 +72,83 @@ export class Connection {
 	}
 
 	send(message) {
+		const text = typeof message === 'string' ? message : message.toString('hex')
 		if (!this.#open) {
-			this.#instance.log('warn', `Not connected, command not sent: ${message}`)
+			this.#instance.log('warn', `Not connected, command not sent: ${text}`)
 			return
 		}
-		this.#instance.log('debug', `Sending ${message}`)
-		this.#transmit(message)
+		this.#instance.log('debug', `Sending ${text}`)
+		this.#commands.push({ message, port: this.#model === LPU1 ? APP.port : this.#options.port })
+		this.#sendNext()
+	}
+
+	/** Ask for a playback's name, intensity, speed or properties through the app's protocol */
+	read(property, index) {
+		if (this.isOnline) this.#askApp(questions[property](index))
+	}
+
+	/** Wait until all commands are sent */
+	async finish() {
+		while (this.#open && this.#commands.length > 0) await sleep(TIMING.spacing)
+		// Closing the port straight away would lose the last one
+		await sleep(50)
 	}
 
 	close() {
 		this.#closed = true
-		clearInterval(this.#timer)
+		this.#stopTimers()
 		clearTimeout(this.#reopenTimer)
 		// While the port is still being opened it can't be closed, so 'listening' does that instead
 		if (this.#open) this.#socket.close()
 		this.#open = false
 	}
 
+	#stopTimers() {
+		clearInterval(this.#timer)
+		clearTimeout(this.#sendTimer)
+		this.#sendTimer = undefined
+		this.#commands = []
+		this.#forgetQuestions()
+	}
+
+	#forgetQuestions() {
+		this.#questions = []
+		this.#asked.clear()
+	}
+
+	#sendNext() {
+		if (this.#sendTimer) return
+		const next = this.#commands.shift() ?? this.#questions.shift()
+		if (!next) return
+		if (next.port === APP.port && next.isQuestion) {
+			this.#asked.set(messageNumber(next.message), { ...next, tries: (next.tries ?? 0) + 1, time: Date.now() })
+		}
+		this.#socket.send(next.message, next.port, this.#options.host)
+		this.#sendTimer = setTimeout(() => {
+			this.#sendTimer = undefined
+			this.#sendNext()
+		}, TIMING.spacing)
+	}
+
+	#repeatLostQuestions() {
+		const now = Date.now()
+		for (const [number, question] of this.#asked) {
+			if (now - question.time < TIMING.retry) continue
+			this.#asked.delete(number)
+			if (question.tries < MAX_TRIES) this.#questions.push({ ...question, message: renumber(question.message) })
+		}
+	}
+
 	#openSocket() {
-		const { host, localPort, poll, onMessage } = this.#options
+		const { host, localPort, poll } = this.#options
 		const socket = this.#instance.createSharedUdpSocket('udp4')
 		this.#socket = socket
 
 		socket.on('message', (data, source) => {
 			// Other connections can share this port
 			if (this.#closed || source.address !== host) return
-			this.#unanswered = 0
-			if (!this.isOnline) {
-				this.#setStatus(InstanceStatus.Ok)
-				// Catch up on what changed while the LPU was away. Polling does that by itself
-				if (!poll) this.#query()
-			}
-			onMessage(data.toString())
+			if (source.port === APP.port) this.#onAppMessage(data)
+			else this.#onMessage(data)
 		})
 		socket.on('listening', () => {
 			if (this.#closed) {
@@ -83,15 +157,14 @@ export class Connection {
 			}
 			this.#open = true
 			this.#unanswered = 0
-			this.#transmit(commands.hello())
-			this.#query()
+			this.#find()
 			this.#timer = setInterval(() => this.#tick(), poll ? TIMING.poll : TIMING.heartbeat)
 		})
 		socket.on('error', (error) => {
 			if (this.#closed || socket !== this.#socket) return
 			this.#open = false
 			this.#socket = undefined
-			clearInterval(this.#timer)
+			this.#stopTimers()
 			const reason =
 				error.code === 'EADDRINUSE' || /EADDRINUSE/.test(error.message)
 					? `Local port ${localPort} is used by another program`
@@ -102,22 +175,104 @@ export class Connection {
 		socket.bind(localPort)
 	}
 
+	// Only an LPU-2 answers here
+	#onMessage(data) {
+		this.#answered(LPU2)
+		this.#options.onChanges(parseMessage(data.toString()))
+	}
+
+	#onAppMessage(data) {
+		const label = parseModel(data)
+		if (label !== undefined) {
+			this.#label = label
+			if (label === LPU1) this.#answered(LPU1)
+			return
+		}
+		this.#asked.delete(messageNumber(data))
+		const changes = parseAppMessage(data)
+		if (this.#model === LPU1) {
+			this.#answered(LPU1)
+			this.#options.onChanges(changes)
+		} else if (this.#model === LPU2) {
+			this.#options.onChanges(changes.filter(({ property }) => APP_ONLY.includes(property)))
+		}
+	}
+
+	/** It answered in the way this model is controlled, so it can be used */
+	#answered(model) {
+		this.#unanswered = 0
+		if (this.isOnline && this.#model === model) return
+		if (this.#model !== model) {
+			this.#model = model
+			this.#options.onModel(model)
+		}
+		this.#setStatus(InstanceStatus.Ok)
+		// Catch up on what changed while the LPU was away
+		this.#forgetQuestions()
+		if (model === LPU2) this.#ask(...STATUS_QUERIES)
+		this.#readAll()
+	}
+
 	#tick() {
-		const { host, poll } = this.#options
+		const { poll } = this.#options
 		if (this.#unanswered >= (poll ? TIMING.pollMisses : TIMING.heartbeatMisses)) {
-			this.#setStatus(InstanceStatus.ConnectionFailure, `No answer from ${host}`)
+			this.#setStatus(InstanceStatus.ConnectionFailure, this.#explainSilence())
 		}
 		this.#unanswered++
-		if (poll) this.#query()
-		else this.#transmit(commands.hello())
+		// It may be another model when it comes back
+		if (!this.isOnline) {
+			this.#forgetQuestions()
+			this.#find()
+			return
+		}
+		if (this.#model === LPU2) this.#ask(...(poll ? STATUS_QUERIES : [commands.hello()]))
+		// This also keeps an LPU-1 sending its changes
+		this.#askApp(questions.blackout())
+		this.#repeatLostQuestions()
+		// Skip this while everything is still being read
+		if (poll && this.#questions.length < STATUS_QUERIES.length + GROUP * 4) this.#readGroup()
 	}
 
-	#query() {
-		for (const query of STATUS_QUERIES) this.#transmit(query)
+	#explainSilence() {
+		const { host, port } = this.#options
+		if (this.#label === LPU2) return `The LPU-2 at ${host} does not answer on port ${port}`
+		if (this.#label && this.#label !== LPU1) return `${host} is a ${this.#label}, not an LPU-1 or LPU-2`
+		return `No answer from ${host}`
 	}
 
-	#transmit(message) {
-		this.#socket.send(message, this.#options.port, this.#options.host)
+	#find() {
+		this.#label = undefined
+		this.#ask(commands.hello())
+		this.#questions.push({ message: IDENTIFY, port: APP.port })
+		this.#sendNext()
+	}
+
+	#readAll() {
+		this.#nextRead = 1
+		const playbacks = Array.from({ length: PLAYBACK_COUNT }, (_, i) => i + 1)
+		// The most urgent first, as this takes a few seconds
+		this.#askApp(questions.blackout(), ...playbacks.map(questions.properties), ...playbacks.map(questions.name))
+		if (this.#model === LPU1) this.#askApp(...playbacks.map(questions.intensity), ...playbacks.map(questions.speed))
+	}
+
+	/** Check the next few playbacks, starting over after the last one */
+	#readGroup() {
+		for (let i = 0; i < GROUP; i++) {
+			const index = this.#nextRead
+			this.#askApp(questions.properties(index), questions.name(index))
+			if (this.#model === LPU1) this.#askApp(questions.intensity(index), questions.speed(index))
+			this.#nextRead = (index % PLAYBACK_COUNT) + 1
+		}
+	}
+
+	#ask(...messages) {
+		this.#questions.push(...messages.map((message) => ({ message, port: this.#options.port })))
+		this.#sendNext()
+	}
+
+	#askApp(...messages) {
+		this.#questions.push(...messages.map((message) => ({ message, port: APP.port, isQuestion: true })))
+		this.#sendNext()
 	}
 
 	#setStatus(status, message) {

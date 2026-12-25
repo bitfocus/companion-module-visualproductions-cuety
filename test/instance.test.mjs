@@ -6,8 +6,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Module, assertDefinitionsAreValid, openPorts, startModule, waitFor } from './companion-host.mjs'
 import { fakeLpu2 } from './fake-lpu2.mjs'
 
+// Never use the real port of the Cuety app, which may be running on this computer. Nothing answers here
+Module.APP.port = 9
 // Fast enough for tests, in the same proportions as the real ones
-Object.assign(Module.TIMING, { poll: 40, heartbeat: 60, reopen: 100 })
+Object.assign(Module.TIMING, { poll: 40, heartbeat: 60, reopen: 100, spacing: 1, retry: 60 })
 
 const cleanups = []
 afterEach(async () => {
@@ -58,12 +60,12 @@ const lastCommand = async (lpu, expected) =>
 test('Companion accepts every definition and preset', async () => {
 	const { t } = await startBoth()
 	await assertDefinitionsAreValid(t)
-	assert.equal(Object.keys(t.variableDefinitions).length, 64 * 5 + 1)
+	assert.equal(Object.keys(t.variableDefinitions).length, 64 * 8 + 5)
 })
 
 test('presets show variables through the connection label', async () => {
 	const { t } = await startBoth()
-	assert.match(t.presets.playback_go.style.text, /\$\(test:playback_cue_\$\(local:playback\)\)/)
+	assert.match(t.presets.playback_go.style.text, /\$\(test:playback_name_\$\(local:playback\)\)/)
 })
 
 test('sends the documented command for each action', async () => {
@@ -93,7 +95,7 @@ test('sends the documented command for each action', async () => {
 		await t.run(actionId, options)
 		await lastCommand(lpu, expected)
 	}
-	assert.deepEqual(new Set(cases.map(([id]) => id)).size, Object.keys(t.actions).length - 3)
+	assert.deepEqual(new Set(cases.map(([id]) => id)).size, Object.keys(t.actions).length - 4)
 })
 
 test('go and release press the button for different times', async () => {
@@ -108,8 +110,8 @@ test('go and release press the button for different times', async () => {
 	}
 	const go = await duration('control_playback_go')
 	const release = await duration('control_playback_release')
-	assert.ok(go > 400 && go < 700, `go took ${go} ms`)
-	assert.ok(release > 900 && release < 1300, `release took ${release} ms`)
+	assert.ok(go > 80 && go < 300, `go took ${go} ms`)
+	assert.ok(release > 1150 && release < 1550, `release took ${release} ms`)
 })
 
 test('a second go finishes the first press, and stopping lets go of the button', async () => {
