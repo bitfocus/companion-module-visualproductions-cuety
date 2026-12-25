@@ -36,8 +36,8 @@ const APP_ONLY = ['name', 'state', 'cues', 'blackout', ...Object.keys(SETTINGS)]
  * restart would take up another place. Companion shares that port between connections, so several LPUs can be used.
  *
  * An LPU-1 only has the protocol of the Cuety app. The LPU-2 has that too, and it is used for what the documented one
- * can't do: changing a playback's settings, and reading those, names, cue counts, whether a playback is starting or
- * stopping, and the blackout state.
+ * can't do: reading names, cue counts, the blackout state and whether a playback is starting or stopping, and reading
+ * and changing a playback's settings.
  */
 export class Connection {
 	#instance

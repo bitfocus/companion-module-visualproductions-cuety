@@ -91,7 +91,7 @@ export function renumber(data) {
 	return copy
 }
 
-/** The LPU-1's commands */
+/** The LPU-1's commands. An LPU-2 is only sent those in `set` */
 export const appCommands = {
 	setIntensity: (index, percent) =>
 		message(PLAYBACK, TYPE.float, FIELD.setIntensity, index, float(Math.min(Math.max(percent, 0), 100) / 100)),

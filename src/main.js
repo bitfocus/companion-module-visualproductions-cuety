@@ -297,7 +297,7 @@ export default class CuetyInstance extends InstanceBase {
 				label: 'IP address',
 				tooltip: 'The address of the LPU-1 or LPU-2. The module finds out which one it is',
 				width: 6,
-				regex: Regex.IP,
+				regex: Regex.IPV4,
 			},
 			{
 				type: 'number',
