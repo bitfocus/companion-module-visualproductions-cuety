@@ -11,7 +11,16 @@ const byte = (value) => Buffer.from([value, 0, 0, 0])
 
 export async function fakeLpu1({ label = 'LPU-1', port = 0 } = {}) {
 	const socket = dgram.createSocket('udp4')
-	const playbacks = Array.from({ length: 64 }, (_, i) => ({ name: `Look ${i + 1}`, in: 1, sp: 0, state: 1, cue: 0xff }))
+	const playbacks = Array.from({ length: 64 }, (_, i) => ({
+		name: `Look ${i + 1}`,
+		in: 1,
+		sp: 0,
+		state: 1,
+		cue: 0xff,
+		flags: 2,
+		mode: 0,
+		repeat: 2,
+	}))
 	const lpu = { received: [], playbacks, blackout: 0, online: true, silent: false }
 	const clients = new Map()
 
@@ -62,13 +71,23 @@ export async function fakeLpu1({ label = 'LPU-1', port = 0 } = {}) {
 			if (field === 0x05) return answer(0, Buffer.from(`${pb.name}\0`))
 			if (field === 0x17) return answer(3, float(pb.in))
 			if (field === 0x15) return answer(3, float(pb.sp))
-			// The high half of the second byte holds settings
-			if (field === 0x30) return answer(1, Buffer.from([2, 0x20 | pb.state, 5, pb.cue]))
+			if (field === 0x30) {
+				return answer(1, Buffer.from([(pb.mode << 4) | pb.flags, (pb.repeat << 4) | pb.state, 5, pb.cue]))
+			}
+			// Only the background is also reported to the others
+			if (field === 0x1e) {
+				pb.flags = (pb.flags & 2) | value[0]
+				push(0x29, 2, 0x1d, index, value)
+			}
+			if (field === 0x3a) pb.flags = (pb.flags & 1) | (value[0] << 1)
+			if (field === 0x21) pb.mode = value[0]
+			if (field === 0x2e) pb.repeat = value[0]
 			if (field === 0x42) lpu.setState(index + 1, 1, 0xff)
 			if (field === 0x22) {
 				push(0x29, 2, 0x50, index, value)
 				if (value[0] === 0) lpu.setState(index + 1, 2, 0)
 			}
+			if (field === 0x23) lpu.setState(index + 1, value[0] ? 3 : 1, value[0] ? 0 : 0xff)
 			if (field === 0x18) push(0x29, 3, 0x17, index, float((pb.in = value.readFloatLE(0))))
 			if (field === 0x16) push(0x29, 3, 0x15, index, float((pb.sp = value.readFloatLE(0))))
 		}

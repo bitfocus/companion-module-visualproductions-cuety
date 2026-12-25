@@ -1,5 +1,6 @@
 import { combineRgb } from '@companion-module/base'
 import { isAvailable } from './actions.js'
+import { SETTINGS } from './options.js'
 import { CUE_COUNT, PLAYBACK_COUNT } from './protocol.js'
 import { variableId } from './variables.js'
 
@@ -105,6 +106,23 @@ export function setupPresets(instance) {
 		speed_normal: playbackPreset('Normal speed', `${title}\\nNORMAL\\n${v('speed')}%`, speed(0)),
 	}
 
+	const settingPresets = {}
+	const settingPreset = (id, property, value, setting, name, label) => {
+		settingPresets[id] = playbackPreset(name, `${title}\\n${label}`, [action(`set_${property}`, { value })], {
+			feedbacks: [
+				{ feedbackId: 'playback_setting', options: { index, setting }, style: { color: white, bgcolor: orange } },
+			],
+		})
+	}
+	for (const [property, { name, choices }] of Object.entries(SETTINGS)) {
+		if (!choices)
+			settingPreset(`set_${property}`, property, 'toggle', property, `${name} on or off`, name.toUpperCase())
+		for (const { id, label } of choices ?? []) {
+			const text = `${name}: ${label}`
+			settingPreset(`set_${property}_${id}`, property, id, `${property}=${id}`, text, text.toUpperCase())
+		}
+	}
+
 	const simple = (name, text, actions, feedbacks = []) => ({
 		type: 'simple',
 		name,
@@ -118,6 +136,7 @@ export function setupPresets(instance) {
 
 	const presets = {
 		...playbackPresets,
+		...settingPresets,
 		cue_jump: {
 			type: 'simple',
 			name: 'Jump to cue',
@@ -211,10 +230,10 @@ export function setupPresets(instance) {
 			'intensity_zero',
 		),
 		section('speed', 'Playback Speed', 'speed_knob', 'speed_up', 'speed_down', 'speed_normal'),
+		section('settings', 'Playback Settings', ...Object.keys(settingPresets)),
 	]
-	if (presets.cue_jump) {
-		const steps = section('cues', 'Playback Cues', 'playback_forward', 'playback_back')
-		sections.splice(2, 0, { ...steps, definitions: [...steps.definitions, cues] })
-	}
+	const steps = section('cues', 'Playback Cues', 'playback_forward', 'playback_back')
+	if (presets.cue_jump) steps.definitions.push(cues)
+	sections.splice(2, 0, steps)
 	instance.setPresetDefinitions(sections, presets)
 }

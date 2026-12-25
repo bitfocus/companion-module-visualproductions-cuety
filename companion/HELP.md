@@ -19,9 +19,11 @@ The LPU-2 only sends its changes to the first four devices that contact it after
 
 The LPU-1 has no official way to be controlled by other systems. The module talks to it in the same way as the Cuety app, which was worked out by watching the app with firmware 1.31. Another firmware version may behave differently.
 
-These actions only work with an LPU-2, and are not shown for an LPU-1: flash, go forward, go back, jump to cue, and setting the intensity or speed of all playbacks at once.
+These actions only work with an LPU-2, and are not shown for an LPU-1: go back and jump to cue.
 
-The LPU-2 also uses the app's way of talking for playback names, states and blackout, on UDP port 16945. If a firewall blocks that port, those stay empty and everything else still works.
+Two actions work differently on an LPU-1. Setting the intensity or speed of all playbacks goes through them one by one, which takes about a second. Go forward presses the playback's button, so it only works while the Go Mode of the playback is Go.
+
+The LPU-2 also uses the app's way of talking for playback names, states, settings and blackout, on UDP port 16945. If a firewall blocks that port, those stay empty and everything else still works.
 
 ### Using the Cuety app at the same time
 
@@ -33,8 +35,12 @@ The Cuety app only knows speeds in steps of 10%. While it is open and connected 
 - Press a playback's button: a short press is Go, and a long press releases the playback
 - Start a playback, or release it when it is already active
 - Release a playback, or all of them
+- Flash a playback: it runs from On until Off
 - Turn blackout on or off, or toggle it
-- LPU-2 only: flash a playback, go forward or back, jump to a cue, and set the intensity or speed of all playbacks
+- Change the Go Mode, Repeat, Background or Exclusive setting of a playback, which are behind PROPS in the Cuety app. This changes the setting in the LPU itself
+- Go forward to the next cue
+- Set the intensity or speed of all playbacks
+- LPU-2 only: go back, or jump to a cue
 
 ### Feedbacks
 
@@ -44,6 +50,7 @@ The Cuety app only knows speeds in steps of 10%. While it is open and connected 
 - Playback state: empty, stopped, starting, running or stopping
 - Playback is at a cue
 - Playback button is pressed
+- Playback setting: Go Mode, Repeat, Background or Exclusive
 - Playback value: gives the name, level, cue or state of a playback, to use in a local variable
 
 ### Variables
@@ -63,6 +70,9 @@ For each playback (1 to 64):
 - `playback_intensity_1`: intensity, 0 to 100
 - `playback_speed_1`: speed, -100 to 100
 - `playback_button_1`: whether its button is pressed. Empty until it is first pressed
+- `playback_go_mode_1`: `go`, `toggle`, `flash` or `solo`
+- `playback_repeat_1`: `loop`, `bounce`, `random` or `off`
+- `playback_background_1` and `playback_exclusive_1`: whether these settings are on
 
 ### Presets
 
@@ -71,7 +81,7 @@ There are ready-made buttons for each playback, which show its name and light up
 ### Changes in version 2
 
 - The LPU-1 is supported.
-- Playback names, states and cue counts are available, and the blackout state is known from the start.
+- Playback names, states, cue counts and settings are available, and the blackout state is known from the start.
 - Intensity and speed variables are always percentages. In version 1 they switched between percentages and fractions such as 0.5.
 - The Increase and Decrease Speed ready-made buttons now work. Existing ones are fixed automatically.
 - Playback Go starts the playback right away, where it took half a second. If a playback's button is set to Flash or Solo in the Cuety app, this action now only flashes it for a moment. Use Press and Hold and Let Go for those.

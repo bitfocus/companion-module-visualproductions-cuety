@@ -4,8 +4,9 @@ import { SHORT_PRESS, setupActions } from './actions.js'
 import { APP, appCommands } from './app-protocol.js'
 import { Connection, LPU1, LPU2, TIMING } from './connection.js'
 import { feedbacksFor, setupFeedbacks } from './feedbacks.js'
+import { SETTINGS } from './options.js'
 import { setupPresets } from './presets.js'
-import { commands } from './protocol.js'
+import { PLAYBACK_COUNT, commands } from './protocol.js'
 import { DEFAULT_LOCAL_PORT, upgradeScripts } from './upgrades.js'
 import { setupVariables, summary, variableId } from './variables.js'
 
@@ -31,7 +32,7 @@ export default class CuetyInstance extends InstanceBase {
 	// When this module last changed something itself, by variable id
 	#changed = new Map()
 	#presetTimer
-	// Levels to read back once they have settled, by variable id
+	// What to read back once it has settled, by variable id
 	#readBack = new Map()
 	// Playback buttons this module is holding down, by playback index
 	#held = new Map()
@@ -126,8 +127,9 @@ export default class CuetyInstance extends InstanceBase {
 		this.connection = undefined
 	}
 
-	send(message) {
-		if (this.connection) this.connection.send(message)
+	/** Send a command. One that is still waiting to be sent is replaced by a newer one with the same key */
+	send(message, key) {
+		if (this.connection) this.connection.send(message, key)
 		else this.log('warn', `Not connected, command not sent: ${message}`)
 	}
 
@@ -154,6 +156,18 @@ export default class CuetyInstance extends InstanceBase {
 		const isStopping = this.state[variableId('state', index)] === 'stopping'
 		if (isActive && !isStopping) this.send(this.commands.release(index))
 		else this.pressButton(index, SHORT_PRESS)
+	}
+
+	/** Go to the next cue, or start the playback */
+	goForward(index) {
+		if (this.model !== LPU1) {
+			this.send(this.commands.goForward(index))
+			return
+		}
+		// An LPU-1 only has the playback's button for this, which does something else in the other modes
+		const mode = this.state[variableId('go_mode', index)]
+		if (mode === 'go') this.pressButton(index, SHORT_PRESS)
+		else this.log('warn', `Playback ${index} not changed: its Go Mode is ${mode ?? 'not known yet'}, and has to be go`)
 	}
 
 	setBlackout(on) {
@@ -184,10 +198,42 @@ export default class CuetyInstance extends InstanceBase {
 
 	setLevel(property, index, value) {
 		const command = property === 'speed' ? this.commands.setSpeed : this.commands.setIntensity
-		this.send(command(index, value))
+		this.send(command(index, value), variableId(property, index))
 		if (this.model !== LPU1) return
 		this.#assume(property, index, value)
-		// The Cuety app may round it, and reports about that are ignored until it has settled
+		// The Cuety app may round it
+		this.#readLater(property, index)
+	}
+
+	/** Set the intensity (0 to 1) or speed (-1 to 1) of all playbacks */
+	setAllLevels(property, fraction) {
+		if (this.model !== LPU1) {
+			const { setAllIntensity, setAllSpeed } = this.commands
+			this.send(property === 'speed' ? setAllSpeed(fraction) : setAllIntensity(fraction))
+			return
+		}
+		// An LPU-1 has to be told for each playback, which takes about a second
+		for (let index = 1; index <= PLAYBACK_COUNT; index++) this.setLevel(property, index, fraction * 100)
+	}
+
+	/** Change one of the settings behind PROPS in the Cuety app */
+	setSetting(property, index, value) {
+		if (!SETTINGS[property].choices) {
+			const current = this.state[variableId(property, index)]
+			if (value === 'toggle' && current === undefined) {
+				this.log('warn', `Playback ${index} not changed: the LPU has not reported its settings`)
+				return
+			}
+			value = value === 'toggle' ? !current : value === 'on'
+		}
+		// Both models only have the app's commands for this
+		this.send(appCommands.set[property](index, value))
+		this.#assume(property, index, value)
+		this.#readLater('properties', index)
+	}
+
+	/** Read something back after changing it, as reports about it are ignored until it has settled */
+	#readLater(property, index) {
 		const id = variableId(property, index)
 		clearTimeout(this.#readBack.get(id))
 		this.#readBack.set(

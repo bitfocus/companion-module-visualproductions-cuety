@@ -1,6 +1,6 @@
 import { combineRgb } from '@companion-module/base'
 import { STATES } from './app-protocol.js'
-import { cueOption, playbackOption } from './options.js'
+import { SETTINGS, capitalized, cueOption, playbackOption } from './options.js'
 import { PLAYBACK_VARIABLES, variableId } from './variables.js'
 
 const white = combineRgb(255, 255, 255)
@@ -13,10 +13,16 @@ export const FEEDBACKS = {
 	active: ['playback_active', 'any_active', 'playback_value'],
 	state: ['playback_state', 'playback_value'],
 	cue: ['playback_cue', 'playback_value'],
+	...Object.fromEntries(Object.keys(SETTINGS).map((property) => [property, ['playback_setting', 'playback_value']])),
 }
-export const feedbacksFor = (property) => FEEDBACKS[property] ?? ['playback_value']
 
-const capitalized = (text) => text[0].toUpperCase() + text.slice(1)
+// Such as "go_mode=flash", or only "exclusive" for a setting that is on or off
+const SETTING_CHOICES = Object.entries(SETTINGS).flatMap(([property, { name, choices }]) =>
+	choices
+		? choices.map(({ id, label }) => ({ id: `${property}=${id}`, label: `${name}: ${label}` }))
+		: [{ id: property, label: `${name}: On` }],
+)
+export const feedbacksFor = (property) => FEEDBACKS[property] ?? ['playback_value']
 
 export function setupFeedbacks(instance) {
 	const value = (property, { options }) => instance.state[variableId(property, Number(options.index))]
@@ -79,6 +85,20 @@ export function setupFeedbacks(instance) {
 			defaultStyle: { color: white, bgcolor: combineRgb(125, 125, 125) },
 			options: [playbackOption()],
 			callback: isOn('button'),
+		},
+		playback_setting: {
+			type: 'boolean',
+			name: 'Playback Setting',
+			description: 'True while the playback has this setting, as shown by PROPS in the Cuety app',
+			defaultStyle: { color: white, bgcolor: orange },
+			options: [
+				playbackOption(),
+				{ type: 'dropdown', label: 'Setting', id: 'setting', default: 'go_mode=go', choices: SETTING_CHOICES },
+			],
+			callback: (feedback) => {
+				const [property, expected] = String(feedback.options.setting).split('=')
+				return value(property, feedback) === (expected ?? true)
+			},
 		},
 		playback_value: {
 			type: 'value',

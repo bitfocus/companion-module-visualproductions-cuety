@@ -1,5 +1,5 @@
 import { LPU1 } from './connection.js'
-import { cueOption, percentOption, playbackOption } from './options.js'
+import { SETTINGS, SWITCH, cueOption, percentOption, playbackOption } from './options.js'
 
 // How long to hold a playback's button: a short press is Go, a long one releases the playback.
 // Go only happens when the button is let go, so don't make it wait
@@ -7,15 +7,8 @@ export const SHORT_PRESS = 100
 // The LPU counts 1 second, so hold it a little longer
 const LONG_PRESS = 1250
 
-// The Cuety app has no buttons for these, so it isn't known how to ask an LPU-1 for them
-const LPU2_ONLY = [
-	'control_playback_flash',
-	'playback_goforward',
-	'playback_goback',
-	'playback_jump',
-	'set_all_intensity',
-	'set_all_speed',
-]
+// The protocol of the Cuety app doesn't seem to have these
+const LPU2_ONLY = ['playback_goback', 'playback_jump']
 
 export const isAvailable = (instance, actionId) => instance.model !== LPU1 || !LPU2_ONLY.includes(actionId)
 
@@ -25,7 +18,10 @@ export function setupActions(instance) {
 	const playbackAction = (name, command, options = []) => ({
 		name,
 		options: [playbackOption(), ...options],
-		callback: ({ options }) => instance.send(command(Number(options.index), options)),
+		callback: ({ options }) => {
+			const message = command(Number(options.index), options)
+			if (message !== undefined) instance.send(message)
+		},
 	})
 	const levelAction = (name, property, option) => ({
 		name,
@@ -43,7 +39,27 @@ export function setupActions(instance) {
 		},
 	})
 
+	const settingAction = (property) => {
+		const { name, choices } = SETTINGS[property]
+		return {
+			name: `Set Playback ${name}`,
+			description: 'Changes the setting in the LPU, as PROPS in the Cuety app does',
+			options: [
+				playbackOption(),
+				{
+					type: 'dropdown',
+					label: name,
+					id: 'value',
+					default: choices ? choices[0].id : 'toggle',
+					choices: choices ?? SWITCH,
+				},
+			],
+			callback: ({ options }) => instance.setSetting(property, Number(options.index), options.value),
+		}
+	}
+
 	const definitions = {
+		...Object.fromEntries(Object.keys(SETTINGS).map((property) => [`set_${property}`, settingAction(property)])),
 		set_intensity: levelAction(
 			'Set Playback Intensity',
 			'intensity',
@@ -114,7 +130,11 @@ export function setupActions(instance) {
 			},
 		]),
 		release_playback: playbackAction('Release Playback', commands.release),
-		playback_goforward: playbackAction('Playback Go Forward', commands.goForward),
+		playback_goforward: {
+			name: 'Playback Go Forward',
+			options: [playbackOption()],
+			callback: ({ options }) => instance.goForward(Number(options.index)),
+		},
 		playback_goback: playbackAction('Playback Go Back', commands.goBack),
 		playback_jump: playbackAction('Playback Jump to Cue', (i, o) => commands.jump(i, o.value), [cueOption('value')]),
 		set_all_intensity: {
@@ -131,7 +151,7 @@ export function setupActions(instance) {
 					range: true,
 				},
 			],
-			callback: ({ options }) => instance.send(commands.setAllIntensity(options.intensity)),
+			callback: ({ options }) => instance.setAllLevels('intensity', options.intensity),
 		},
 		set_all_speed: {
 			name: 'Set All Speed',
@@ -147,7 +167,7 @@ export function setupActions(instance) {
 					range: true,
 				},
 			],
-			callback: ({ options }) => instance.send(commands.setAllSpeed(options.speed)),
+			callback: ({ options }) => instance.setAllLevels('speed', options.speed),
 		},
 		release_all: {
 			name: 'Release All Playbacks',

@@ -60,7 +60,7 @@ const lastCommand = async (lpu, expected) =>
 test('Companion accepts every definition and preset', async () => {
 	const { t } = await startBoth()
 	await assertDefinitionsAreValid(t)
-	assert.equal(Object.keys(t.variableDefinitions).length, 64 * 8 + 5)
+	assert.equal(Object.keys(t.variableDefinitions).length, 64 * 12 + 5)
 })
 
 test('presets show variables through the connection label', async () => {
@@ -95,7 +95,10 @@ test('sends the documented command for each action', async () => {
 		await t.run(actionId, options)
 		await lastCommand(lpu, expected)
 	}
-	assert.deepEqual(new Set(cases.map(([id]) => id)).size, Object.keys(t.actions).length - 4)
+	// The rest are tested below, and the settings with the protocol of the app
+	const settings = ['set_go_mode', 'set_repeat', 'set_background', 'set_exclusive']
+	assert.ok(settings.every((id) => id in t.actions))
+	assert.deepEqual(new Set(cases.map(([id]) => id)).size, Object.keys(t.actions).length - 4 - settings.length)
 })
 
 test('go and release press the button for different times', async () => {

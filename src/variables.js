@@ -9,6 +9,10 @@ export const PLAYBACK_VARIABLES = {
 	intensity: 'Intensity (%)',
 	speed: 'Speed (%)',
 	button: 'Button Pressed',
+	go_mode: 'Go Mode (go, toggle, flash or solo)',
+	repeat: 'Repeat (loop, bounce, random or off)',
+	background: 'Background',
+	exclusive: 'Exclusive',
 }
 
 const GENERAL_VARIABLES = {

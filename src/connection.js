@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { InstanceStatus } from '@companion-module/base'
 import { APP, IDENTIFY, messageNumber, parseAppMessage, parseModel, questions, renumber } from './app-protocol.js'
+import { SETTINGS } from './options.js'
 import { PLAYBACK_COUNT, STATUS_QUERIES, commands, parseMessage } from './protocol.js'
 
 export const LPU1 = 'LPU-1'
@@ -25,7 +26,7 @@ const GROUP = 4
 const MAX_TRIES = 4
 
 // What only the app's protocol tells about an LPU-2
-const APP_ONLY = ['name', 'state', 'cues', 'blackout']
+const APP_ONLY = ['name', 'state', 'cues', 'blackout', ...Object.keys(SETTINGS)]
 
 /**
  * The UDP connection to an LPU. It finds out by itself which model it is.
@@ -35,7 +36,8 @@ const APP_ONLY = ['name', 'state', 'cues', 'blackout']
  * restart would take up another place. Companion shares that port between connections, so several LPUs can be used.
  *
  * An LPU-1 only has the protocol of the Cuety app. The LPU-2 has that too, and it is used for what the documented one
- * can't tell: names, cue counts, whether a playback is starting or stopping, and the blackout state.
+ * can't do: changing a playback's settings, and reading those, names, cue counts, whether a playback is starting or
+ * stopping, and the blackout state.
  */
 export class Connection {
 	#instance
@@ -71,14 +73,18 @@ export class Connection {
 		return this.#status === InstanceStatus.Ok
 	}
 
-	send(message) {
+	send(message, key) {
 		const text = typeof message === 'string' ? message : message.toString('hex')
 		if (!this.#open) {
 			this.#instance.log('warn', `Not connected, command not sent: ${text}`)
 			return
 		}
 		this.#instance.log('debug', `Sending ${text}`)
-		this.#commands.push({ message, port: this.#model === LPU1 ? APP.port : this.#options.port })
+		const command = { message, key, port: Buffer.isBuffer(message) ? APP.port : this.#options.port }
+		// Otherwise a quickly turned knob would leave a long queue
+		const waiting = key === undefined ? -1 : this.#commands.findIndex((other) => other.key === key)
+		if (waiting === -1) this.#commands.push(command)
+		else this.#commands[waiting] = command
 		this.#sendNext()
 	}
 

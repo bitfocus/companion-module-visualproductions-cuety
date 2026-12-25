@@ -72,8 +72,14 @@ test('builds the same messages as the Cuety app', () => {
 	const cases = [
 		[appCommands.button(7, true), '2902220006000000 0000ffff0400 0000 00000000 01000000'],
 		[appCommands.button(23, false), '2902220016000000 0000ffff0400 0000 00000000 00000000'],
+		[appCommands.flash(7, '1'), '2902230006000000 0000ffff0400 0000 00000000 01000000'],
+		[appCommands.flash(7, '0'), '2902230006000000 0000ffff0400 0000 00000000 00000000'],
 		[appCommands.setIntensity(7, 100), '2903180006000000 0000ffff0400 0000 00000000 0000803f'],
 		[appCommands.setSpeed(7, -100), '2903160006000000 0000ffff0400 0000 00000000 000080bf'],
+		[appCommands.set.background(63, true), '29021e003e000000 0000ffff0400 0000 00000000 01000000'],
+		[appCommands.set.exclusive(63, false), '29023a003e000000 0000ffff0400 0000 00000000 00000000'],
+		[appCommands.set.go_mode(63, 'solo'), '290121003e000000 0000ffff0400 0000 00000000 03000000'],
+		[appCommands.set.repeat(63, 'random'), '29012e003e000000 0000ffff0400 0000 00000000 02000000'],
 		[appCommands.release(7), '291d420006000000 0000ffff0000 0000 00000000'],
 		[appCommands.releaseAll(), '281d420000000000 0000ffff0000 0000 00000000'],
 		[appCommands.toggleBlackout(), '281d4e0000000000 0000ffff0000 0000 00000000'],
@@ -95,11 +101,33 @@ test('reads what a real LPU answers', () => {
 	const properties = (value) => read(`290130000600 00000000 ffff 0400 1000 00000000 ${value}`)
 
 	const state = (name) => [change('state', name), change('active', ['starting', 'running', 'stopping'].includes(name))]
-	assert.deepEqual(properties('020101ff'), [...state('stopped'), change('cue', '-'), change('cues', 1)])
-	assert.deepEqual(properties('02030100'), [...state('running'), change('cue', 1), change('cues', 1)])
-	// Settings in the high half, and an unused playback that says cue 0
-	assert.deepEqual(properties('002118ff'), [...state('stopped'), change('cue', '-'), change('cues', 24)])
-	assert.deepEqual(properties('02000000'), [...state('empty'), change('cue', '-'), change('cues', 0)])
+	const settings = (background, exclusive, mode, repeat) => [
+		change('background', background),
+		change('exclusive', exclusive),
+		change('go_mode', mode),
+		change('repeat', repeat),
+	]
+	const cues = (cue, count) => [change('cue', cue), change('cues', count)]
+	// With the settings the Cuety app showed for them
+	assert.deepEqual(properties('020101ff'), [
+		...state('stopped'),
+		...cues('-', 1),
+		...settings(false, true, 'go', 'loop'),
+	])
+	assert.deepEqual(properties('200101ff'), [
+		...state('stopped'),
+		...cues('-', 1),
+		...settings(false, false, 'flash', 'loop'),
+	])
+	assert.deepEqual(properties('002118ff'), [
+		...state('stopped'),
+		...cues('-', 24),
+		...settings(false, false, 'go', 'random'),
+	])
+	assert.deepEqual(properties('02030100'), [...state('running'), ...cues(1, 1), ...settings(false, true, 'go', 'loop')])
+	// An unused playback that says cue 0
+	assert.deepEqual(properties('02000000'), [...state('empty'), ...cues('-', 0), ...settings(false, true, 'go', 'loop')])
+	assert.deepEqual(pushed('1d', '01000000', '82'), [change('background', true)])
 
 	assert.deepEqual(pushed('24', '02000000'), state('starting'))
 	assert.deepEqual(pushed('24', '03000000'), state('running'))
@@ -127,9 +155,11 @@ test('finds an LPU-1 by itself, and only offers what it can do', async () => {
 	const { t } = await startLpu1()
 	await assertDefinitionsAreValid(t)
 	assert.ok(t.logs.some(({ message }) => message === 'Found an LPU-1'))
-	assert.ok(!('playback_jump' in t.actions) && !('control_playback_flash' in t.actions))
-	assert.ok(!('playback_flash' in t.presets) && !('playback_forward' in t.presets))
+	assert.ok(!('playback_jump' in t.actions) && !('playback_goback' in t.actions))
+	assert.ok(!('playback_back' in t.presets) && !('cue_jump' in t.presets))
 	assert.ok('control_playback_go' in t.actions && 'playback_go' in t.presets)
+	assert.ok('control_playback_flash' in t.actions && 'playback_flash' in t.presets)
+	assert.ok('set_go_mode' in t.actions && 'set_go_mode_flash' in t.presets && 'set_exclusive' in t.presets)
 })
 
 test('shows an LPU-1 that already has something running', async () => {
@@ -162,6 +192,65 @@ test('controls an LPU-1', async () => {
 		await lastCommand(lpu, expected)
 	}
 	await waitFor(() => t.variables.playback_intensity_7 === 50 && t.variables.playback_speed_7 === -50, 'the levels')
+})
+
+test('changes the settings of a playback on an LPU-1, without polling', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	const pb = lpu.playbacks[6]
+	const isFlash = await t.feedback('playback_setting', { index: 7, setting: 'go_mode=flash' })
+	const isExclusive = await t.feedback('playback_setting', { index: 7, setting: 'exclusive' })
+	assert.ok(!isFlash() && isExclusive())
+	const cases = [
+		['set_go_mode', 'flash', '29 21 7 02000000', 'go_mode', 'flash'],
+		['set_repeat', 'off', '29 2e 7 03000000', 'repeat', 'off'],
+		['set_background', 'on', '29 1e 7 01000000', 'background', true],
+		['set_exclusive', 'toggle', '29 3a 7 00000000', 'exclusive', false],
+		['set_background', 'toggle', '29 1e 7 00000000', 'background', false],
+	]
+	for (const [actionId, value, expected, property, shown] of cases) {
+		await t.run(actionId, { index: 7, value })
+		await lastCommand(lpu, expected)
+		assert.equal(t.variables[`playback_${property}_7`], shown)
+	}
+	assert.deepEqual([pb.mode, pb.repeat, pb.flags], [2, 3, 0])
+	await waitFor(() => isFlash() && !isExclusive(), 'the feedbacks')
+	// It is read back, so a change made in the app meanwhile shows up
+	pb.mode = 3
+	await waitFor(() => t.variables.playback_go_mode_7 === 'solo', 'the real setting')
+})
+
+test('sets all playbacks and goes forward on an LPU-1', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	// The second one replaces what the first one hasn't sent yet
+	await t.run('set_all_intensity', { intensity: 0.9 })
+	await t.run('set_all_intensity', { intensity: 0.5 })
+	await waitFor(() => lpu.playbacks.every((pb) => Math.abs(pb.in - 0.5) < 1e-6), 'all intensities')
+	assert.ok(lpu.commands().length < 70, `${lpu.commands().length} commands`)
+	assert.equal(t.variables.playback_intensity_64, 50)
+	await t.run('set_all_speed', { speed: -0.25 })
+	await waitFor(() => lpu.playbacks.every((pb) => pb.sp === -0.25), 'all speeds')
+
+	await t.run('playback_goforward', { index: 7 })
+	await lastCommand(lpu, '29 22 7 00000000')
+	assert.equal(lpu.commands().at(-2), '29 22 7 01000000')
+	// In another mode the button would do something else
+	await t.run('set_go_mode', { index: 7, value: 'toggle' })
+	await lastCommand(lpu, '29 21 7 01000000')
+	await t.run('playback_goforward', { index: 7 })
+	assert.ok(t.logs.some(({ message }) => message === 'Playback 7 not changed: its Go Mode is toggle, and has to be go'))
+	assert.equal(lpu.commands().at(-1), '29 21 7 01000000')
+})
+
+test('flashes a playback on an LPU-1', async () => {
+	const { lpu, t } = await startLpu1()
+	await t.run('control_playback_flash', { index: 7, state: '1' })
+	await waitFor(() => t.variables.playback_active_7 === true && t.variables.playback_cue_7 === 1, 'the flash')
+	await t.run('control_playback_flash', { index: 7, state: '0' })
+	await waitFor(() => t.variables.playback_active_7 === false && t.variables.playback_cue_7 === '-', 'the end')
+	// What version 1 sent did nothing
+	await t.run('control_playback_flash', { index: 7, state: '' })
+	await sleep(30)
+	assert.deepEqual(lpu.commands(), ['29 23 7 01000000', '29 23 7 00000000'])
 })
 
 test('follows an LPU-1 live, without polling', async () => {
@@ -236,7 +325,7 @@ for (const poll of [true, false]) {
 	})
 }
 
-test('an LPU-2 also gives its names and blackout state', async () => {
+test('the names, blackout state and settings of an LPU-2 use the protocol of the app', async () => {
 	const app = await appLpu({ label: 'LPU-2' })
 	app.blackout = 1
 	app.playbacks[0].in = 0.33
@@ -252,6 +341,13 @@ test('an LPU-2 also gives its names and blackout state', async () => {
 	await t.run('set_intensity', { index: 1, intensity: 40 })
 	await waitFor(() => lpu.commands().at(-1) === 'pb01/in=40', 'the documented command')
 	assert.deepEqual(app.commands(), [])
+	// Except for these, which it can't do
+	await t.run('set_go_mode', { index: 1, value: 'solo' })
+	await lastCommand(app, '29 21 1 03000000')
+	assert.equal(t.variables.playback_go_mode_1, 'solo')
+	assert.equal(lpu.commands().at(-1), 'pb01/in=40')
+	await waitFor(() => t.variables.playback_repeat_64 === 'random', 'the settings')
+	assert.equal(t.variables.playback_exclusive_1, true)
 })
 
 test('an LPU-1 replaced by an LPU-2 is recognized', async () => {

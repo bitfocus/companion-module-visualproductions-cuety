@@ -11,7 +11,7 @@ export const IDENTIFY = 'visual_identify'
 const DEVICE = 0x28
 const PLAYBACK = 0x29
 
-const TYPE = { none: 0x1d, text: 0x00, flag: 0x02, float: 0x03 }
+const TYPE = { none: 0x1d, text: 0x00, number: 0x01, flag: 0x02, float: 0x03 }
 // Added to the type of a change that wasn't asked for
 const UNASKED = 0x80
 
@@ -22,10 +22,18 @@ const FIELD = {
 	setSpeed: 0x16,
 	intensity: 0x17,
 	setIntensity: 0x18,
+	background: 0x1d,
+	setBackground: 0x1e,
+	setGoMode: 0x21,
 	button: 0x22,
+	flash: 0x23,
 	state: 0x24,
+	repeat: 0x2d,
+	setRepeat: 0x2e,
 	cue: 0x2f,
 	properties: 0x30,
+	exclusive: 0x39,
+	setExclusive: 0x3a,
 	release: 0x42,
 	toggleBlackout: 0x4e,
 	blackout: 0x4f,
@@ -34,6 +42,9 @@ const FIELD = {
 const HEADER = 20
 const NO_CUE = 0xff
 export const STATES = ['empty', 'stopped', 'starting', 'running', 'stopping']
+// What the PROPS button of the Cuety app calls Go Mode and Repeat, in the LPU's order
+export const GO_MODES = ['go', 'toggle', 'flash', 'solo']
+export const REPEATS = ['loop', 'bounce', 'random', 'off']
 const isActive = (number) => number >= STATES.indexOf('starting')
 
 let counter = 0
@@ -58,6 +69,8 @@ function float(value) {
 	return data
 }
 
+const flag = (field, index, on) => message(PLAYBACK, TYPE.flag, field, index, Buffer.from([on ? 1 : 0, 0, 0, 0]))
+const number = (field, index, value) => message(PLAYBACK, TYPE.number, field, index, Buffer.from([value, 0, 0, 0]))
 const playback = (field, index) => message(PLAYBACK, TYPE.none, field, index)
 
 export const questions = {
@@ -84,8 +97,15 @@ export const appCommands = {
 		message(PLAYBACK, TYPE.float, FIELD.setIntensity, index, float(Math.min(Math.max(percent, 0), 100) / 100)),
 	setSpeed: (index, percent) =>
 		message(PLAYBACK, TYPE.float, FIELD.setSpeed, index, float(Math.min(Math.max(percent, -100), 100) / 100)),
-	button: (index, pressed) =>
-		message(PLAYBACK, TYPE.flag, FIELD.button, index, Buffer.from([pressed ? 1 : 0, 0, 0, 0])),
+	button: (index, pressed) => flag(FIELD.button, index, pressed),
+	// Without a state, as in version 1, there is nothing to send
+	flash: (index, state) => (state === '' ? undefined : flag(FIELD.flash, index, state === '1')),
+	set: {
+		background: (index, on) => flag(FIELD.setBackground, index, on),
+		exclusive: (index, on) => flag(FIELD.setExclusive, index, on),
+		go_mode: (index, mode) => number(FIELD.setGoMode, index, GO_MODES.indexOf(mode)),
+		repeat: (index, repeat) => number(FIELD.setRepeat, index, REPEATS.indexOf(repeat)),
+	},
 	release: (index) => playback(FIELD.release, index),
 	releaseAll: () => message(DEVICE, TYPE.none, FIELD.release),
 	toggleBlackout: () => message(DEVICE, TYPE.none, FIELD.toggleBlackout),
@@ -117,6 +137,7 @@ export function parseAppMessage(data) {
 	if (value.length < 4) return []
 	const percent = () => Math.round(value.readFloatLE(0) * 100)
 	const cue = (number) => ({ property: 'cue', index, value: number < CUE_COUNT ? number + 1 : '-' })
+	const choice = (property, choices, number) => (number in choices ? [{ property, index, value: choices[number] }] : [])
 	const state = (number) =>
 		number in STATES
 			? [
@@ -138,10 +159,29 @@ export function parseAppMessage(data) {
 			return state(value[0])
 		case FIELD.cue:
 			return [cue(value[0])]
+		case FIELD.background:
+		case FIELD.setBackground:
+			return [{ property: 'background', index, value: value[0] !== 0 }]
+		case FIELD.exclusive:
+		case FIELD.setExclusive:
+			return [{ property: 'exclusive', index, value: value[0] !== 0 }]
+		case FIELD.setGoMode:
+			return choice('go_mode', GO_MODES, value[0])
+		case FIELD.repeat:
+		case FIELD.setRepeat:
+			return choice('repeat', REPEATS, value[0])
 		case FIELD.properties: {
-			// The other half of this byte holds settings
+			// Two of these bytes hold two things each
 			const number = value[1] & 0x0f
-			return [...state(number), cue(isActive(number) ? value[3] : NO_CUE), { property: 'cues', index, value: value[2] }]
+			return [
+				...state(number),
+				cue(isActive(number) ? value[3] : NO_CUE),
+				{ property: 'cues', index, value: value[2] },
+				{ property: 'background', index, value: (value[0] & 1) !== 0 },
+				{ property: 'exclusive', index, value: (value[0] & 2) !== 0 },
+				...choice('go_mode', GO_MODES, value[0] >> 4),
+				...choice('repeat', REPEATS, value[1] >> 4),
+			]
 		}
 		default:
 			return []
