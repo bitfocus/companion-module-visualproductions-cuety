@@ -1,2 +1,5 @@
 # companion-module-visualproductions-cuety
-See HELP.md and LICENSE
+
+Companion module for the Visual Productions Cuety LPU-2.
+
+See [HELP.md](./companion/HELP.md) and [LICENSE](./LICENSE)

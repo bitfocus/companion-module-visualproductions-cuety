@@ -1,0 +1,325 @@
+import { afterEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import dgram from 'node:dgram'
+import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { Module, assertDefinitionsAreValid, openPorts, startModule, waitFor } from './companion-host.mjs'
+import { fakeLpu2 } from './fake-lpu2.mjs'
+
+// Fast enough for tests, in the same proportions as the real ones
+Object.assign(Module.TIMING, { poll: 40, heartbeat: 60, reopen: 100 })
+
+const cleanups = []
+afterEach(async () => {
+	while (cleanups.length) await cleanups.pop()()
+	assert.equal(openPorts(), 0, 'the module left a port open')
+})
+
+async function freePort() {
+	const socket = dgram.createSocket('udp4')
+	socket.bind(0)
+	await once(socket, 'listening')
+	const { port } = socket.address()
+	await new Promise((resolve) => socket.close(resolve))
+	return port
+}
+
+async function startLpu() {
+	const lpu = await fakeLpu2()
+	cleanups.push(() => lpu.close())
+	return lpu
+}
+
+async function start(config, options) {
+	const t = await startModule({
+		config: { host: '127.0.0.1', poll: true, localPort: await freePort(), ...config },
+		...options,
+	})
+	let running = true
+	t.stop = async () => {
+		if (running) await t.destroy()
+		running = false
+		await sleep(5)
+	}
+	cleanups.push(t.stop)
+	return t
+}
+
+async function startBoth(config, options) {
+	const lpu = await startLpu()
+	const t = await start({ port: lpu.port, ...config }, options)
+	await waitFor(() => t.status() === 'ok', 'the connection')
+	return { lpu, t }
+}
+
+const lastCommand = async (lpu, expected) =>
+	waitFor(() => lpu.commands().at(-1) === expected, `${expected}, got ${lpu.commands().at(-1)}`)
+
+test('Companion accepts every definition and preset', async () => {
+	const { t } = await startBoth()
+	await assertDefinitionsAreValid(t)
+	assert.equal(Object.keys(t.variableDefinitions).length, 64 * 5 + 1)
+})
+
+test('presets show variables through the connection label', async () => {
+	const { t } = await startBoth()
+	assert.match(t.presets.playback_go.style.text, /\$\(test:playback_cue_\$\(local:playback\)\)/)
+})
+
+test('sends the documented command for each action', async () => {
+	const { lpu, t } = await startBoth()
+	const cases = [
+		['set_intensity', { index: 1, intensity: 0 }, 'pb01/in=0'],
+		['increment_intensity', { index: 9, intensity: 10 }, 'pb09/in=++10'],
+		['decrement_intensity', { index: 10, intensity: 10 }, 'pb10/in=--10'],
+		['set_speed', { index: 33, speed: -20 }, 'pb33/sp=-20'],
+		['increment_speed', { index: 33, speed: 10 }, 'pb33/sp=++10'],
+		['decrement_speed', { index: 33, speed: 10 }, 'pb33/sp=--10'],
+		['control_playback_button_on', { index: 5 }, 'pb05/bu=1'],
+		['control_playback_button_off', { index: 5 }, 'pb05/bu=0'],
+		['control_playback_flash', { index: 64 }, 'pb64/fl=1'],
+		['control_playback_flash', { index: 64, state: '0' }, 'pb64/fl=0'],
+		['release_playback', { index: 10 }, 'pb10/re'],
+		['playback_goforward', { index: 21 }, 'pb21/go+'],
+		['playback_goback', { index: 21 }, 'pb21/go-'],
+		['playback_jump', { index: 45, value: 17 }, 'pb45/ju=17'],
+		['set_all_intensity', { intensity: 0.5 }, 'pbxx/int=0.5'],
+		['set_all_speed', { speed: -0.5 }, 'pbxx/spd=-0.5'],
+		['release_all', {}, 'release'],
+		['set_blackout', { blackout: '1' }, 'blackout=1'],
+		['set_blackout', { blackout: '0' }, 'blackout=0'],
+	]
+	for (const [actionId, options, expected] of cases) {
+		await t.run(actionId, options)
+		await lastCommand(lpu, expected)
+	}
+	assert.deepEqual(new Set(cases.map(([id]) => id)).size, Object.keys(t.actions).length - 3)
+})
+
+test('go and release press the button for different times', async () => {
+	const { lpu, t } = await startBoth()
+	const duration = async (actionId) => {
+		lpu.received.length = 0
+		await t.run(actionId, { index: 3 })
+		await waitFor(() => lpu.commands().includes('pb03/bu=1'), 'the press')
+		const pressed = Date.now()
+		await waitFor(() => lpu.commands().includes('pb03/bu=0'), 'letting go')
+		return Date.now() - pressed
+	}
+	const go = await duration('control_playback_go')
+	const release = await duration('control_playback_release')
+	assert.ok(go > 400 && go < 700, `go took ${go} ms`)
+	assert.ok(release > 900 && release < 1300, `release took ${release} ms`)
+})
+
+test('a second go finishes the first press, and stopping lets go of the button', async () => {
+	const { lpu, t } = await startBoth()
+	await t.run('control_playback_go', { index: 3 })
+	await t.run('control_playback_go', { index: 3 })
+	await waitFor(() => lpu.commands().length === 3, 'both presses')
+	assert.deepEqual(lpu.commands(), ['pb03/bu=1', 'pb03/bu=0', 'pb03/bu=1'])
+	await t.stop()
+	await lastCommand(lpu, 'pb03/bu=0')
+})
+
+test('intensity and speed are percentages whether polled or pushed', async () => {
+	const lpu = await startLpu()
+	Object.assign(lpu.playbacks[0], { in: 55, sp: -20, ac: 1, cue: 4 })
+	const t = await start({ port: lpu.port })
+	await waitFor(() => t.variables.playback_cue_1 === 4, 'the polled state')
+	assert.equal(t.variables.playback_intensity_1, 55)
+	assert.equal(t.variables.playback_speed_1, -20)
+	assert.equal(t.variables.playback_active_1, true)
+	assert.equal(t.variables.playback_cue_2, '-')
+
+	await t.run('set_intensity', { index: 1, intensity: 29 })
+	await waitFor(() => t.variables.playback_intensity_1 === 29, 'the pushed intensity')
+	await sleep(120)
+	assert.equal(t.variables.playback_intensity_1, 29)
+})
+
+test('feedbacks follow the LPU', async () => {
+	const { lpu, t } = await startBoth()
+	const active = await t.feedback('playback_active', { index: 2 })
+	const button = await t.feedback('playback_button', { index: 2 })
+	const blackout = await t.feedback('blackout_mode')
+	assert.deepEqual([active(), button(), blackout()], [false, false, false])
+	lpu.set(2, 'ac', 1)
+	lpu.set(2, 'bu', 1)
+	lpu.push('blackout=1')
+	await waitFor(() => active() && button() && blackout(), 'the feedbacks to turn on')
+	lpu.set(2, 'ac', 0)
+	await waitFor(() => !active(), 'the feedback to turn off')
+	assert.equal(button(), true)
+})
+
+test('blackout toggles even when the LPU does not report it', async () => {
+	const { lpu, t } = await startBoth()
+	lpu.push = () => {}
+	await t.run('toggle_blackout')
+	await lastCommand(lpu, 'blackout=1')
+	await t.run('toggle_blackout')
+	await lastCommand(lpu, 'blackout=0')
+})
+
+for (const poll of [true, false]) {
+	test(`reports an LPU that goes away and comes back, with polling ${poll ? 'on' : 'off'}`, async () => {
+		const { lpu, t } = await startBoth({ poll })
+		lpu.online = false
+		await waitFor(() => t.status() === 'connection_failure', 'the failure')
+		lpu.playbacks[4].in = 80
+		lpu.online = true
+		await waitFor(() => t.status() === 'ok', 'the recovery')
+		await waitFor(() => t.variables.playback_intensity_5 === 80, 'the state missed while away')
+		// Repeated misses must not fill the log
+		assert.equal(t.logs.filter(({ message }) => /No answer/.test(message)).length, 1)
+	})
+}
+
+test('an LPU that never answers is not shown as connected', async () => {
+	const t = await start({ port: await freePort() })
+	await waitFor(() => t.status() === 'connection_failure', 'the failure')
+	assert.ok(!t.statuses.some(({ status }) => status === 'ok'))
+})
+
+test('polling off stops the state queries', async () => {
+	const { lpu } = await startBoth({ poll: false })
+	await sleep(30)
+	lpu.received.length = 0
+	await sleep(200)
+	assert.ok(lpu.received.length > 0)
+	assert.ok(lpu.received.every((message) => message === 'hello'))
+})
+
+test('restarts and config changes keep using one of the four client places', async () => {
+	const lpu = await startLpu()
+	const config = { host: '127.0.0.1', port: lpu.port, localPort: await freePort(), poll: true }
+	for (let i = 0; i < 6; i++) {
+		const t = await start(config)
+		await waitFor(() => t.status() === 'ok', 'the connection')
+		await t.instance.configUpdateAndLabel('test', { ...config, poll: false }, {})
+		await waitFor(() => t.statuses.filter(({ status }) => status === 'ok').length === 2, 'the reconnection')
+		await t.stop()
+	}
+	assert.equal(lpu.clients.length, 1)
+})
+
+test('two connections can share the local port, and ignore other devices', async () => {
+	const lpu = await startLpu()
+	const localPort = await freePort()
+	const a = await start({ port: lpu.port, localPort })
+	const b = await start({ host: '127.0.0.2', port: lpu.port, localPort })
+	await waitFor(() => a.status() === 'ok', 'the first connection')
+	await b.receive('pb01/in=70', '127.0.0.1')
+	assert.equal(b.variables.playback_intensity_1, '')
+	await b.receive('pb01/in=70', '127.0.0.2')
+	await waitFor(() => b.variables.playback_intensity_1 === 70, 'the second LPU')
+	assert.notEqual(a.variables.playback_intensity_1, 70)
+})
+
+test('reports a local port in use, and recovers', async () => {
+	const lpu = await startLpu()
+	const other = dgram.createSocket('udp4')
+	other.bind(0)
+	await once(other, 'listening')
+	const localPort = other.address().port
+	const t = await start({ port: lpu.port, localPort })
+	await waitFor(() => t.status() === 'connection_failure', 'the failure')
+	assert.match(t.statuses.at(-1).message, new RegExp(`Local port ${localPort} is used`))
+	other.close()
+	await waitFor(() => t.status() === 'ok', 'the recovery')
+})
+
+test('reopens the port after a socket error', async () => {
+	const { t } = await startBoth()
+	await t.breakSocket('network is down')
+	await waitFor(() => t.status() === 'connection_failure', 'the failure')
+	await waitFor(() => t.status() === 'ok', 'the recovery')
+})
+
+test('changing the LPU clears the old state', async () => {
+	const { lpu, t } = await startBoth()
+	lpu.set(1, 'ac', 1)
+	await waitFor(() => t.variables.playback_active_1 === true, 'the state')
+	await t.instance.configUpdateAndLabel(
+		'test',
+		{ host: '127.0.0.9', port: lpu.port, localPort: await freePort(), poll: true },
+		{},
+	)
+	assert.equal(t.variables.playback_active_1, '')
+	assert.notEqual(t.status(), 'ok')
+})
+
+test('a missing or invalid address or port is a config problem', async () => {
+	for (const config of [{ host: '' }, { host: undefined }, { host: 'lpu.local' }, { port: 0 }]) {
+		const t = await start({ port: 7000, ...config })
+		assert.equal(t.status(), 'bad_config')
+		await t.run('release_all')
+	}
+})
+
+test('messages it does not understand are ignored', async () => {
+	const { t } = await startBoth()
+	for (const junk of [
+		'',
+		'=',
+		'pb99/in=5',
+		'pb01/in=',
+		'pb01/in=abc',
+		'pb01/toString=1',
+		'pbxx/all/speed=',
+		'\u0000',
+	]) {
+		await t.receive(junk, '127.0.0.1')
+	}
+	await t.receive('pb07/in=5\r\npb08/in=6\r\n', '127.0.0.1')
+	await waitFor(() => t.variables.playback_intensity_8 === 6, 'both lines')
+	assert.equal(t.variables.playback_intensity_7, 5)
+})
+
+test('upgrades a version 1 config', async () => {
+	const lpu = await startLpu()
+	const t = await startModule({ config: { host: '', port: String(lpu.port) }, upgradeIndex: -1 })
+	cleanups.push(t.destroy)
+	assert.deepEqual(t.config, { host: '', port: lpu.port, localPort: 17000, poll: false })
+})
+
+test('buttons saved by version 1 still work', async () => {
+	const { lpu, t } = await startBoth()
+	const cases = [
+		// From the version 1 presets, which saved the amount as "intensity"
+		['increment_speed', { index: 2, intensity: 1 }, 'pb02/sp=++1'],
+		['decrement_speed', { index: 2, intensity: 1 }, 'pb02/sp=--1'],
+		['increment_speed', { index: 2, speed: 7 }, 'pb02/sp=++7'],
+		['increment_intensity', { index: 2, intensity: 10 }, 'pb02/in=++10'],
+		['control_playback_flash', { index: 2 }, 'pb02/fl'],
+		['set_all_intensity', { intensity: 0.3 }, 'pbxx/int=0.3'],
+		['set_blackout', { blackout: '1' }, 'blackout=1'],
+		['toggle_blackout', {}, 'blackout=0'],
+	]
+	for (const [actionId, options, expected] of cases) {
+		await t.runSaved(actionId, options)
+		await lastCommand(lpu, expected)
+	}
+})
+
+test('feedback colors saved by version 1 become the button style', async () => {
+	const { lpu, t } = await startBoth()
+	const feedback = {
+		id: 'f',
+		controlId: 'bank:test',
+		feedbackId: 'playback_active',
+		upgradeIndex: -1,
+		options: {
+			index: { isExpression: false, value: 1 },
+			fg: { isExpression: false, value: 1 },
+			bg: { isExpression: false, value: 2 },
+		},
+	}
+	const { updatedFeedbacks } = await t.instance.upgradeActionsAndFeedbacks(null, [], [feedback])
+	assert.deepEqual(Object.keys(updatedFeedbacks[0].options), ['index'])
+	assert.deepEqual(updatedFeedbacks[0].style, { color: 1, bgcolor: 2 })
+	const active = await t.savedFeedback('playback_active', { index: 1, fg: 1, bg: 2 })
+	lpu.set(1, 'ac', 1)
+	await waitFor(active, 'the feedback')
+})
