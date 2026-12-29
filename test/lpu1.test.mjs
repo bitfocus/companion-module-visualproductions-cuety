@@ -254,6 +254,31 @@ test('a long press is long enough after many other commands', async () => {
 	assert.ok(held > 1150 && held < 1550, `held for ${held} ms`)
 })
 
+test('a short press stays short with many other commands behind it', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	Module.TIMING.spacing = 10
+	cleanups.push(() => (Module.TIMING.spacing = 1))
+	const [press, letGo] = ['29 22 7 01000000', '29 22 7 00000000']
+	await Promise.all([t.run('control_playback_go', { index: 7 }), t.run('set_all_intensity', { intensity: 0.4 })])
+	await waitFor(() => lpu.commands().includes(press), 'the press')
+	const pressed = Date.now()
+	await waitFor(() => lpu.commands().includes(letGo), 'letting go')
+	const held = Date.now() - pressed
+	assert.ok(held < 300, `held for ${held} ms`)
+	await waitFor(() => lpu.playbacks.every((pb) => Math.abs(pb.in - 0.4) < 1e-6), 'all intensities')
+	// Letting go goes ahead of the queue, but not ahead of a press that is still in it
+	await Promise.all([
+		t.run('set_all_speed', { speed: 0.5 }),
+		t.run('control_playback_button_on', { index: 7 }),
+		t.run('control_playback_button_on', { index: 8 }),
+		t.run('control_playback_button_off', { index: 7 }),
+	])
+	await lastCommand(lpu, '29 22 8 01000000')
+	assert.deepEqual(lpu.commands().slice(-3, -1), [press, letGo])
+	await t.run('control_playback_button_off', { index: 8 })
+	await lastCommand(lpu, '29 22 8 00000000')
+})
+
 test('flashes a playback on an LPU-1', async () => {
 	const { lpu, t } = await startLpu1()
 	await t.run('control_playback_flash', { index: 7, state: '1' })

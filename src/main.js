@@ -119,13 +119,13 @@ export default class CuetyInstance extends InstanceBase {
 	}
 
 	/** Send a command. One that is still waiting to be sent is replaced by a newer one with the same key */
-	send(message, key, onDone) {
+	send(message, key, options) {
 		if (this.connection) {
-			this.connection.send(message, key, onDone)
+			this.connection.send(message, key, options)
 			return
 		}
 		this.log('warn', `Not connected, command not sent: ${message}`)
-		onDone?.(false)
+		options?.onDone?.(false)
 	}
 
 	/** Press a playback's button, and let go after a time in milliseconds */
@@ -135,7 +135,7 @@ export default class CuetyInstance extends InstanceBase {
 		const hold = {}
 		this.#held.set(index, hold)
 		// It may have to wait for other commands, and the LPU counts from when it arrives
-		this.send(this.commands.button(index, true), undefined, (sent) => {
+		this.sendButton(index, true, (sent) => {
 			if (this.#held.get(index) !== hold) return
 			if (sent) hold.timer = setTimeout(() => this.#letGo(index), duration)
 			else this.#held.delete(index)
@@ -145,7 +145,12 @@ export default class CuetyInstance extends InstanceBase {
 	#letGo(index) {
 		clearTimeout(this.#held.get(index)?.timer)
 		this.#held.delete(index)
-		this.send(this.commands.button(index, false))
+		this.sendButton(index, false)
+	}
+
+	/** Send only the press of a playback's button, or only letting go */
+	sendButton(index, on, onDone) {
+		this.send(this.commands.button(index, on), undefined, on ? { onDone, pressOf: index } : { letGoOf: index })
 	}
 
 	/** Release a playback that is active, or start it */

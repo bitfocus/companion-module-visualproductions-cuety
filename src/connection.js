@@ -82,8 +82,9 @@ export class Connection {
 	/**
 	 * Send a command after the ones already waiting. With a key, it replaces a waiting one with the same key.
 	 * onDone(sent) is called when it was sent, or with false when it won't be.
+	 * With letGoOf, the number of a playback, it goes ahead of everything but the presses of that playback's button.
 	 */
-	send(message, key, onDone) {
+	send(message, key, { onDone, pressOf, letGoOf } = {}) {
 		const text = typeof message === 'string' ? message : message.toString('hex')
 		if (!this.#open || !this.#address) {
 			this.#instance.log('warn', `Not connected, command not sent: ${text}`)
@@ -91,11 +92,14 @@ export class Connection {
 			return
 		}
 		this.#instance.log('debug', `Sending ${text}`)
-		const command = { message, key, onDone, port: Buffer.isBuffer(message) ? APP.port : this.#options.port }
+		const command = { message, key, onDone, pressOf, port: Buffer.isBuffer(message) ? APP.port : this.#options.port }
 		// Otherwise a quickly turned knob would leave a long queue. But it can't pass a command without a key, such as Go
 		const last = this.#commands.findLastIndex((other) => other.key === undefined)
 		const waiting = key === undefined ? -1 : this.#commands.findIndex((other, i) => i > last && other.key === key)
-		if (waiting === -1) this.#commands.push(command)
+		if (letGoOf !== undefined) {
+			// Behind a long queue, a short press would become a long one
+			this.#commands.splice(this.#commands.findLastIndex((other) => other.pressOf === letGoOf) + 1, 0, command)
+		} else if (waiting === -1) this.#commands.push(command)
 		else this.#commands[waiting] = command
 		this.#sendNext()
 	}

@@ -98,8 +98,8 @@ export function setupActions(instance) {
 			commands.decreaseSpeed,
 			percentOption('speed', 'Decrease by (%)', { min: -100, default: 10 }),
 		),
-		control_playback_button_on: playbackAction('Playback Button: Press and Hold', (i) => commands.button(i, true)),
-		control_playback_button_off: playbackAction('Playback Button: Let Go', (i) => commands.button(i, false)),
+		control_playback_button_on: playbackAction('Playback Button: Press and Hold', (i) => instance.sendButton(i, true)),
+		control_playback_button_off: playbackAction('Playback Button: Let Go', (i) => instance.sendButton(i, false)),
 		control_playback_go: {
 			name: 'Playback Button: Short Press (Go)',
 			options: [playbackOption()],
