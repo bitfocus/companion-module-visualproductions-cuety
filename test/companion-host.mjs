@@ -176,6 +176,7 @@ export async function startModule({
 		},
 		sharedUdpSocketLeave: async ({ handleId }) => leavePort(handleId),
 		sharedUdpSocketSend: async ({ handleId, message, address, port }) => {
+			if (t.sendError) throw new Error(t.sendError)
 			const joined = portOf(handleId)
 			if (!joined) throw new Error('Not a member of the socket')
 			joined.socket.send(message, port, address)

@@ -241,6 +241,19 @@ test('sets all playbacks and goes forward on an LPU-1', async () => {
 	assert.equal(lpu.commands().at(-1), '29 21 7 01000000')
 })
 
+test('a long press is long enough after many other commands', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	Module.TIMING.spacing = 10
+	cleanups.push(() => (Module.TIMING.spacing = 1))
+	await Promise.all([t.run('set_all_intensity', { intensity: 0.29 }), t.run('control_playback_release', { index: 7 })])
+	assert.equal(t.variables.playback_intensity_1, 29)
+	await waitFor(() => lpu.commands().includes('29 22 7 01000000'), 'the press')
+	const pressed = Date.now()
+	await waitFor(() => lpu.commands().includes('29 22 7 00000000'), 'letting go')
+	const held = Date.now() - pressed
+	assert.ok(held > 1150 && held < 1550, `held for ${held} ms`)
+})
+
 test('flashes a playback on an LPU-1', async () => {
 	const { lpu, t } = await startLpu1()
 	await t.run('control_playback_flash', { index: 7, state: '1' })
@@ -424,6 +437,9 @@ test('the preset list shows the names of the playbacks', async () => {
 	const { t } = await startLpu1()
 	const names = () => t.structure.find(({ id }) => id === 'playbacks').definitions[0].templateValues
 	await waitFor(() => names()[6].name === '7: Look 7', 'the names')
+	// Another LPU has other names
+	await t.instance.configUpdateAndLabel('test', { ...t.config, host: '127.0.0.9' }, {})
+	assert.ok(!names()[6].name.includes('Look 7'), names()[6].name)
 })
 
 test('many commands at once are spaced out, before any questions', async () => {

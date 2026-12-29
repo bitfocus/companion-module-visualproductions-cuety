@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [2.1.0]
 
-Existing connections and buttons keep working.
+Existing connections and buttons keep working. But if you use the intensity or speed variables in expressions or triggers, change fractions to percentages: `== 1` becomes `== 100`.
 
 ### Added
 
@@ -20,6 +20,7 @@ Existing connections and buttons keep working.
 ### Changed
 
 - Intensity and speed variables are always percentages. They used to switch between percentages and fractions such as 0.5.
+- The cue variable of a stopped playback is always `-`. It used to be 256 at times.
 - Playback Button: Short Press (Go) takes a tenth of a second instead of half a second. If a playback's button is set to Flash or Solo in the Cuety app, it now only flashes for a moment. Use Press and Hold and Let Go for those.
 - The connection status shows whether the LPU is answering.
 

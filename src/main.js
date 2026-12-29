@@ -33,7 +33,7 @@ export default class CuetyInstance extends InstanceBase {
 	#presetTimer
 	// What to read back once it has settled, by variable id
 	#readBack = new Map()
-	// Playback buttons this module is holding down, by playback index
+	// Playback buttons this module is holding down, by playback index. The timer starts once the press is sent
 	#held = new Map()
 
 	async init(config) {
@@ -50,11 +50,7 @@ export default class CuetyInstance extends InstanceBase {
 		const changed =
 			host !== config.host || port !== config.port || localPort !== config.localPort || poll !== config.poll
 		this.config = config
-		// The presets' text uses the connection's label, which may have changed
-		setupPresets(this)
-		if (!changed) return
-
-		await this.#disconnect()
+		if (changed) await this.#disconnect()
 		if (host !== config.host) {
 			// This may be a different LPU, so forget the old one's state
 			this.state = {}
@@ -62,7 +58,9 @@ export default class CuetyInstance extends InstanceBase {
 			setupVariables(this)
 			this.checkAllFeedbacks()
 		}
-		this.#connect()
+		// Their text uses the connection's label, which may have changed, and the names of the playbacks
+		setupPresets(this)
+		if (changed) this.#connect()
 	}
 
 	async destroy() {
@@ -121,24 +119,31 @@ export default class CuetyInstance extends InstanceBase {
 	}
 
 	/** Send a command. One that is still waiting to be sent is replaced by a newer one with the same key */
-	send(message, key) {
-		if (this.connection) this.connection.send(message, key)
-		else this.log('warn', `Not connected, command not sent: ${message}`)
+	send(message, key, onDone) {
+		if (this.connection) {
+			this.connection.send(message, key, onDone)
+			return
+		}
+		this.log('warn', `Not connected, command not sent: ${message}`)
+		onDone?.(false)
 	}
 
 	/** Press a playback's button, and let go after a time in milliseconds */
 	pressButton(index, duration) {
 		// If it is still held from a previous press, finish that one first
 		if (this.#held.has(index)) this.#letGo(index)
-		this.send(this.commands.button(index, true))
-		this.#held.set(
-			index,
-			setTimeout(() => this.#letGo(index), duration),
-		)
+		const hold = {}
+		this.#held.set(index, hold)
+		// It may have to wait for other commands, and the LPU counts from when it arrives
+		this.send(this.commands.button(index, true), undefined, (sent) => {
+			if (this.#held.get(index) !== hold) return
+			if (sent) hold.timer = setTimeout(() => this.#letGo(index), duration)
+			else this.#held.delete(index)
+		})
 	}
 
 	#letGo(index) {
-		clearTimeout(this.#held.get(index))
+		clearTimeout(this.#held.get(index)?.timer)
 		this.#held.delete(index)
 		this.send(this.commands.button(index, false))
 	}
@@ -205,8 +210,9 @@ export default class CuetyInstance extends InstanceBase {
 			this.send(property === 'speed' ? setAllSpeed(fraction) : setAllIntensity(fraction))
 			return
 		}
+		const percent = Math.round(fraction * 100)
 		// An LPU-1 has to be told for each playback, which takes about a second
-		for (let index = 1; index <= PLAYBACK_COUNT; index++) this.setLevel(property, index, fraction * 100)
+		for (let index = 1; index <= PLAYBACK_COUNT; index++) this.setLevel(property, index, percent)
 	}
 
 	/** Change one of the settings behind PROPS in the Cuety app */

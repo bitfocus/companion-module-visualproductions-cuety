@@ -252,6 +252,33 @@ test('reopens the port after a socket error', async () => {
 	await waitFor(() => t.status() === 'ok', 'the recovery')
 })
 
+test('closes the old port after a message could not be sent', async () => {
+	const { lpu, t } = await startBoth()
+	t.sendError = 'sending failed'
+	await waitFor(() => t.status() === 'connection_failure', 'the failure')
+	t.sendError = undefined
+	await waitFor(() => t.status() === 'ok', 'the recovery')
+	assert.equal(openPorts(), 1)
+	await t.run('release_playback', { index: 3 })
+	await lastCommand(lpu, 'pb03/re')
+})
+
+test('commands keep their order when a level is set twice', async () => {
+	const { lpu, t } = await startBoth()
+	Module.TIMING.spacing = 10
+	cleanups.push(() => (Module.TIMING.spacing = 1))
+	await Promise.all([
+		// So that the rest has to wait
+		t.run('release_playback', { index: 9 }),
+		t.run('set_intensity', { index: 1, intensity: 0 }),
+		t.run('release_playback', { index: 1 }),
+		t.run('set_intensity', { index: 1, intensity: 50 }),
+		t.run('set_intensity', { index: 1, intensity: 100 }),
+	])
+	await lastCommand(lpu, 'pb01/in=100')
+	assert.deepEqual(lpu.commands(), ['pb09/re', 'pb01/in=0', 'pb01/re', 'pb01/in=100'])
+})
+
 test('changing the LPU clears the old state', async () => {
 	const { lpu, t } = await startBoth()
 	lpu.set(1, 'ac', 1)

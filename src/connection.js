@@ -79,16 +79,22 @@ export class Connection {
 		return this.#status === InstanceStatus.Ok
 	}
 
-	send(message, key) {
+	/**
+	 * Send a command after the ones already waiting. With a key, it replaces a waiting one with the same key.
+	 * onDone(sent) is called when it was sent, or with false when it won't be.
+	 */
+	send(message, key, onDone) {
 		const text = typeof message === 'string' ? message : message.toString('hex')
 		if (!this.#open || !this.#address) {
 			this.#instance.log('warn', `Not connected, command not sent: ${text}`)
+			onDone?.(false)
 			return
 		}
 		this.#instance.log('debug', `Sending ${text}`)
-		const command = { message, key, port: Buffer.isBuffer(message) ? APP.port : this.#options.port }
-		// Otherwise a quickly turned knob would leave a long queue
-		const waiting = key === undefined ? -1 : this.#commands.findIndex((other) => other.key === key)
+		const command = { message, key, onDone, port: Buffer.isBuffer(message) ? APP.port : this.#options.port }
+		// Otherwise a quickly turned knob would leave a long queue. But it can't pass a command without a key, such as Go
+		const last = this.#commands.findLastIndex((other) => other.key === undefined)
+		const waiting = key === undefined ? -1 : this.#commands.findIndex((other, i) => i > last && other.key === key)
 		if (waiting === -1) this.#commands.push(command)
 		else this.#commands[waiting] = command
 		this.#sendNext()
@@ -119,7 +125,9 @@ export class Connection {
 		clearInterval(this.#timer)
 		clearTimeout(this.#sendTimer)
 		this.#sendTimer = undefined
+		const dropped = this.#commands
 		this.#commands = []
+		for (const { onDone } of dropped) onDone?.(false)
 		this.#forgetQuestions()
 	}
 
@@ -136,6 +144,7 @@ export class Connection {
 			this.#asked.set(messageNumber(next.message), { ...next, tries: (next.tries ?? 0) + 1, time: Date.now() })
 		}
 		this.#socket.send(next.message, next.port, this.#address)
+		next.onDone?.(true)
 		this.#sendTimer = setTimeout(() => {
 			this.#sendTimer = undefined
 			this.#sendNext()
@@ -158,7 +167,7 @@ export class Connection {
 
 		socket.on('message', (data, source) => {
 			// Other connections can share this port
-			if (this.#closed || source.address !== this.#address) return
+			if (this.#closed || socket !== this.#socket || source.address !== this.#address) return
 			if (source.port === APP.port) this.#onAppMessage(data)
 			else this.#onMessage(data)
 		})
@@ -177,6 +186,12 @@ export class Connection {
 			this.#open = false
 			this.#socket = undefined
 			this.#stopTimers()
+			// It may still be open, after an error in sending
+			try {
+				socket.close()
+			} catch {
+				// It was closed already
+			}
 			const reason =
 				error.code === 'EADDRINUSE' || /EADDRINUSE/.test(error.message)
 					? `Local port ${localPort} is used by another program`
