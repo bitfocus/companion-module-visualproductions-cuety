@@ -135,22 +135,18 @@ export default class CuetyInstance extends InstanceBase {
 		const hold = {}
 		this.#held.set(index, hold)
 		// It may have to wait for other commands, and the LPU counts from when it arrives
-		this.sendButton(index, true, (sent) => {
+		const onDone = (sent) => {
 			if (this.#held.get(index) !== hold) return
 			if (sent) hold.timer = setTimeout(() => this.#letGo(index), duration)
 			else this.#held.delete(index)
-		})
+		}
+		this.send(this.commands.button(index, true), undefined, { onDone, pressOf: index })
 	}
 
 	#letGo(index) {
 		clearTimeout(this.#held.get(index)?.timer)
 		this.#held.delete(index)
-		this.sendButton(index, false)
-	}
-
-	/** Send only the press of a playback's button, or only letting go */
-	sendButton(index, on, onDone) {
-		this.send(this.commands.button(index, on), undefined, on ? { onDone, pressOf: index } : { letGoOf: index })
+		this.send(this.commands.button(index, false), undefined, { endsPress: index })
 	}
 
 	/** Release a playback that is active, or start it */

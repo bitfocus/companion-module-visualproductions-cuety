@@ -266,17 +266,52 @@ test('a short press stays short with many other commands behind it', async () =>
 	const held = Date.now() - pressed
 	assert.ok(held < 300, `held for ${held} ms`)
 	await waitFor(() => lpu.playbacks.every((pb) => Math.abs(pb.in - 0.4) < 1e-6), 'all intensities')
-	// Letting go goes ahead of the queue, but not ahead of a press that is still in it
-	await Promise.all([
-		t.run('set_all_speed', { speed: 0.5 }),
-		t.run('control_playback_button_on', { index: 7 }),
-		t.run('control_playback_button_on', { index: 8 }),
-		t.run('control_playback_button_off', { index: 7 }),
-	])
-	await lastCommand(lpu, '29 22 8 01000000')
-	assert.deepEqual(lpu.commands().slice(-3, -1), [press, letGo])
-	await t.run('control_playback_button_off', { index: 8 })
-	await lastCommand(lpu, '29 22 8 00000000')
+})
+
+test('letting go only passes level changes, and stays in order with other commands', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	Module.TIMING.spacing = 10
+	cleanups.push(() => (Module.TIMING.spacing = 1))
+	const button = (index, on) => `29 22 ${index} 0${on}000000`
+	const run = async (...actions) => {
+		const before = lpu.commands().length
+		await Promise.all(actions.map(([id, options]) => t.run(id, options)))
+		let count
+		do {
+			count = lpu.commands().length
+			await sleep(150)
+		} while (lpu.commands().length > count)
+		return lpu.commands().slice(before)
+	}
+	const letGo = (index) => ['control_playback_button_off', { index }]
+
+	assert.deepEqual(
+		await run(letGo(1), letGo(2), letGo(3), letGo(4)),
+		[1, 2, 3, 4].map((index) => button(index, 0)),
+	)
+	// The playback has to start after everything was released, not before
+	const released = await run(['set_go_mode', { index: 3, value: 'go' }], ['release_all', {}], letGo(7))
+	const last = released.findLastIndex((command) => !command.startsWith('29 22'))
+	assert.ok(last >= 0 && released.indexOf(button(7, 0)) > last, released.join(', '))
+
+	const levels = await run(
+		['control_playback_button_on', { index: 7 }],
+		['set_all_speed', { speed: 0.5 }],
+		['control_playback_button_on', { index: 8 }],
+		letGo(7),
+		['set_all_intensity', { intensity: 0.3 }],
+		letGo(8),
+	)
+	const buttons = levels.filter((command) => command.startsWith('29 22'))
+	assert.deepEqual(buttons, [button(7, 1), button(8, 1), button(7, 0), button(8, 0)])
+	assert.ok(levels.length - levels.indexOf(button(8, 0)) > 50, 'the intensities come after letting go')
+
+	// Short presses end in the order they started
+	const presses = await run(...[1, 2, 3].map((index) => ['control_playback_go', { index }]))
+	assert.deepEqual(
+		presses,
+		[1, 0].flatMap((on) => [1, 2, 3].map((index) => button(index, on))),
+	)
 })
 
 test('flashes a playback on an LPU-1', async () => {
