@@ -1,5 +1,4 @@
-import { isIPv4 } from 'node:net'
-import { InstanceBase, InstanceStatus, Regex } from '@companion-module/base'
+import { InstanceBase, InstanceStatus } from '@companion-module/base'
 import { SHORT_PRESS, setupActions } from './actions.js'
 import { APP, appCommands } from './app-protocol.js'
 import { Connection, LPU1, LPU2, TIMING } from './connection.js'
@@ -7,7 +6,7 @@ import { feedbacksFor, setupFeedbacks } from './feedbacks.js'
 import { SETTINGS } from './options.js'
 import { setupPresets } from './presets.js'
 import { PLAYBACK_COUNT, commands } from './protocol.js'
-import { DEFAULT_LOCAL_PORT, upgradeScripts } from './upgrades.js'
+import { DEFAULT_LOCAL_PORT, DEFAULT_PORT, upgradeScripts } from './upgrades.js'
 import { setupVariables, summary, variableId } from './variables.js'
 
 export const UpgradeScripts = upgradeScripts
@@ -77,13 +76,7 @@ export default class CuetyInstance extends InstanceBase {
 		const port = Number(this.config.port)
 		const localPort = Number(this.config.localPort)
 		if (!host) {
-			this.updateStatus(InstanceStatus.BadConfig, 'IP address is missing')
-			return
-		}
-		// Companion only marks an invalid address, and imported settings aren't checked at all.
-		// The answers are recognized by their address, so a host name can't work
-		if (!isIPv4(host)) {
-			this.updateStatus(InstanceStatus.BadConfig, `${host} is not an IP address`)
+			this.updateStatus(InstanceStatus.BadConfig, 'Address is missing')
 			return
 		}
 		if (!isPort(port) || !isPort(localPort)) {
@@ -294,10 +287,11 @@ export default class CuetyInstance extends InstanceBase {
 			{
 				type: 'textinput',
 				id: 'host',
-				label: 'IP address',
-				tooltip: 'The address of the LPU-1 or LPU-2. The module finds out which one it is',
+				label: 'Address',
+				tooltip: 'The IP address or hostname of the LPU-1 or LPU-2. The module finds out which one it is',
 				width: 6,
-				regex: Regex.IPV4,
+				default: '',
+				minLength: 1,
 			},
 			{
 				type: 'number',
@@ -305,7 +299,7 @@ export default class CuetyInstance extends InstanceBase {
 				label: 'LPU-2 port',
 				tooltip: 'Not used for an LPU-1',
 				width: 6,
-				default: 7000,
+				default: DEFAULT_PORT,
 				min: 1,
 				max: 65535,
 			},

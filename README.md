@@ -2,9 +2,11 @@
 
 Companion module for the Visual Productions Cuety LPU-1 and LPU-2. Requires Companion 5.1 or later.
 
-See [HELP.md](./companion/HELP.md) and [LICENSE](./LICENSE)
+See [HELP.md](./companion/HELP.md), [CHANGELOG.md](./companion/CHANGELOG.md) and [LICENSE](./LICENSE).
 
 ## Development
+
+Requires Node.js 26 and Yarn 4 (via corepack).
 
 - `yarn install` installs what is needed
 - `yarn test` runs the tests, which use fake LPUs

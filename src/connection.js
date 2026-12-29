@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises'
+import { isIPv4 } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { InstanceStatus } from '@companion-module/base'
 import { APP, IDENTIFY, messageNumber, parseAppMessage, parseModel, questions, renumber } from './app-protocol.js'
@@ -42,6 +44,9 @@ const APP_ONLY = ['name', 'state', 'cues', 'blackout', ...Object.keys(SETTINGS)]
 export class Connection {
 	#instance
 	#options
+	// The LPU's IP address, once it is known. Answers are recognized by it
+	#address
+	#resolving = false
 	#socket
 	#open = false
 	#closed = false
@@ -65,6 +70,7 @@ export class Connection {
 	constructor(instance, options) {
 		this.#instance = instance
 		this.#options = options
+		if (isIPv4(options.host)) this.#address = options.host
 		this.#setStatus(InstanceStatus.Connecting)
 		this.#openSocket()
 	}
@@ -75,7 +81,7 @@ export class Connection {
 
 	send(message, key) {
 		const text = typeof message === 'string' ? message : message.toString('hex')
-		if (!this.#open) {
+		if (!this.#open || !this.#address) {
 			this.#instance.log('warn', `Not connected, command not sent: ${text}`)
 			return
 		}
@@ -129,7 +135,7 @@ export class Connection {
 		if (next.port === APP.port && next.isQuestion) {
 			this.#asked.set(messageNumber(next.message), { ...next, tries: (next.tries ?? 0) + 1, time: Date.now() })
 		}
-		this.#socket.send(next.message, next.port, this.#options.host)
+		this.#socket.send(next.message, next.port, this.#address)
 		this.#sendTimer = setTimeout(() => {
 			this.#sendTimer = undefined
 			this.#sendNext()
@@ -146,13 +152,13 @@ export class Connection {
 	}
 
 	#openSocket() {
-		const { host, localPort, poll } = this.#options
+		const { localPort, poll } = this.#options
 		const socket = this.#instance.createSharedUdpSocket('udp4')
 		this.#socket = socket
 
 		socket.on('message', (data, source) => {
 			// Other connections can share this port
-			if (this.#closed || source.address !== host) return
+			if (this.#closed || source.address !== this.#address) return
 			if (source.port === APP.port) this.#onAppMessage(data)
 			else this.#onMessage(data)
 		})
@@ -221,7 +227,7 @@ export class Connection {
 
 	#tick() {
 		const { poll } = this.#options
-		if (this.#unanswered >= (poll ? TIMING.pollMisses : TIMING.heartbeatMisses)) {
+		if (this.#address && this.#unanswered >= (poll ? TIMING.pollMisses : TIMING.heartbeatMisses)) {
 			this.#setStatus(InstanceStatus.ConnectionFailure, this.#explainSilence())
 		}
 		this.#unanswered++
@@ -246,7 +252,26 @@ export class Connection {
 		return `No answer from ${host}`
 	}
 
-	#find() {
+	/** Look up the address of a hostname again, as it can change while the LPU is away. Returns whether it is known */
+	async #resolve() {
+		const { host } = this.#options
+		if (isIPv4(host)) return true
+		if (this.#resolving) return false
+		this.#resolving = true
+		try {
+			this.#address = (await lookup(host, { family: 4 })).address
+		} catch (error) {
+			if (!this.#closed && !this.#address) {
+				this.#setStatus(InstanceStatus.ConnectionFailure, `Could not find ${host} (${error.code ?? error.message})`)
+			}
+		} finally {
+			this.#resolving = false
+		}
+		return this.#address !== undefined
+	}
+
+	async #find() {
+		if (!(await this.#resolve()) || !this.#open || this.isOnline) return
 		this.#label = undefined
 		this.#ask(commands.hello())
 		this.#questions.push({ message: IDENTIFY, port: APP.port })

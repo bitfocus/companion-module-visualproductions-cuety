@@ -98,7 +98,7 @@ export const appCommands = {
 	setSpeed: (index, percent) =>
 		message(PLAYBACK, TYPE.float, FIELD.setSpeed, index, float(Math.min(Math.max(percent, -100), 100) / 100)),
 	button: (index, pressed) => flag(FIELD.button, index, pressed),
-	// Without a state, as in version 1, there is nothing to send
+	// Without a state, as in older versions, there is nothing to send
 	flash: (index, state) => (state === '' ? undefined : flag(FIELD.flash, index, state === '1')),
 	set: {
 		background: (index, on) => flag(FIELD.setBackground, index, on),

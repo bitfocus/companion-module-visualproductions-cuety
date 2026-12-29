@@ -266,11 +266,27 @@ test('changing the LPU clears the old state', async () => {
 })
 
 test('a missing or invalid address or port is a config problem', async () => {
-	for (const config of [{ host: '' }, { host: undefined }, { host: 'lpu.local' }, { port: 0 }]) {
+	for (const config of [{ host: '' }, { host: undefined }, { port: 0 }]) {
 		const t = await start({ port: 7000, ...config })
 		assert.equal(t.status(), 'bad_config')
 		await t.run('release_all')
 	}
+})
+
+test('the address can be a hostname', async () => {
+	const { lpu, t } = await startBoth({ host: 'localhost' })
+	await t.run('release_playback', { index: 3 })
+	await lastCommand(lpu, 'pb03/re')
+	lpu.set(1, 'ac', 1)
+	await waitFor(() => t.variables.playback_active_1 === true, 'the state')
+})
+
+test('a hostname that does not exist is reported, and commands are not sent', async () => {
+	const t = await start({ host: 'lpu.invalid', port: 7000 })
+	await waitFor(() => t.status() === 'connection_failure', 'the failure')
+	assert.match(t.statuses.at(-1).message, /Could not find lpu\.invalid/)
+	await t.run('release_all')
+	assert.ok(t.logs.some(({ message }) => /command not sent/.test(message)))
 })
 
 test('messages it does not understand are ignored', async () => {
@@ -297,6 +313,25 @@ test('upgrades a version 1 config', async () => {
 	const t = await startModule({ config: { host: '', port: String(lpu.port) }, upgradeIndex: -1 })
 	cleanups.push(t.destroy)
 	assert.deepEqual(t.config, { host: '', port: lpu.port, localPort: 17000, poll: false })
+})
+
+test('upgrades a version 2.0.0 config', async () => {
+	const saved = { host: '', port: 7001, poll: true }
+	const t = await startModule({ config: { ...saved }, upgradeIndex: 0 })
+	cleanups.push(t.destroy)
+	assert.deepEqual(t.config, { ...saved, localPort: 17000 })
+})
+
+test('buttons saved by version 2.0.0 still work', async () => {
+	const { lpu, t } = await startBoth()
+	const saved = { upgradeIndex: 0 }
+	await t.runSaved('control_playback_flash', { index: 2 }, saved)
+	await lastCommand(lpu, 'pb02/fl')
+	await t.runSaved('increment_speed', { index: 2, speed: 7 }, saved)
+	await lastCommand(lpu, 'pb02/sp=++7')
+	const active = await t.savedFeedback('playback_active', { index: 64 }, saved)
+	lpu.set(64, 'ac', 1)
+	await waitFor(active, 'the feedback')
 })
 
 test('buttons saved by version 1 still work', async () => {
