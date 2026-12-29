@@ -118,10 +118,10 @@ export default class CuetyInstance extends InstanceBase {
 		this.connection = undefined
 	}
 
-	/** Send a command. One that is still waiting to be sent is replaced by a newer one with the same key */
-	send(message, key, options) {
+	/** Send a command. See Connection.send for the options */
+	send(message, options) {
 		if (this.connection) {
-			this.connection.send(message, key, options)
+			this.connection.send(message, options)
 			return
 		}
 		this.log('warn', `Not connected, command not sent: ${message}`)
@@ -130,37 +130,49 @@ export default class CuetyInstance extends InstanceBase {
 
 	/** Press a playback's button, and let go after a time in milliseconds */
 	pressButton(index, duration) {
-		// If it is still held from a previous press, finish that one first
-		if (this.#held.has(index)) this.#letGo(index)
-		const hold = {}
+		const held = this.#held.get(index)
+		if (held && held.duration > SHORT_PRESS) {
+			// Letting go now would make it a short press, so finish it. Another long press would do the same again
+			held.next = duration > SHORT_PRESS ? undefined : duration
+			return
+		}
+		// If it is still held from a previous short press, finish that one first
+		if (held) this.#letGo(index)
+		const hold = { duration }
 		this.#held.set(index, hold)
 		// It may have to wait for other commands, and the LPU counts from when it arrives
 		const onDone = (sent) => {
 			if (this.#held.get(index) !== hold) return
-			if (sent) hold.timer = setTimeout(() => this.#letGo(index), duration)
-			else this.#held.delete(index)
+			if (!sent) {
+				this.#held.delete(index)
+				return
+			}
+			hold.timer = setTimeout(() => {
+				this.#letGo(index)
+				if (hold.next) this.pressButton(index, hold.next)
+			}, duration)
 		}
-		this.send(this.commands.button(index, true), undefined, { onDone, pressOf: index })
+		this.send(this.commands.button(index, true), { playback: index, press: 'start', onDone })
 	}
 
 	#letGo(index) {
 		clearTimeout(this.#held.get(index)?.timer)
 		this.#held.delete(index)
-		this.send(this.commands.button(index, false), undefined, { endsPress: index })
+		this.send(this.commands.button(index, false), { playback: index, press: 'end' })
 	}
 
 	/** Release a playback that is active, or start it */
 	togglePlayback(index) {
 		const isActive = this.state[variableId('active', index)] === true
 		const isStopping = this.state[variableId('state', index)] === 'stopping'
-		if (isActive && !isStopping) this.send(this.commands.release(index))
+		if (isActive && !isStopping) this.send(this.commands.release(index), { playback: index })
 		else this.pressButton(index, SHORT_PRESS)
 	}
 
 	/** Go to the next cue, or start the playback */
 	goForward(index) {
 		if (this.model !== LPU1) {
-			this.send(this.commands.goForward(index))
+			this.send(this.commands.goForward(index), { playback: index })
 			return
 		}
 		// An LPU-1 only has the playback's button for this, which does something else in the other modes
@@ -197,7 +209,7 @@ export default class CuetyInstance extends InstanceBase {
 
 	setLevel(property, index, value) {
 		const command = property === 'speed' ? this.commands.setSpeed : this.commands.setIntensity
-		this.send(command(index, value), variableId(property, index))
+		this.send(command(index, value), { playback: index, levelKey: variableId(property, index) })
 		if (this.model !== LPU1) return
 		this.#assume(property, index, value)
 		// The Cuety app may round it
@@ -208,7 +220,7 @@ export default class CuetyInstance extends InstanceBase {
 	setAllLevels(property, fraction) {
 		if (this.model !== LPU1) {
 			const { setAllIntensity, setAllSpeed } = this.commands
-			this.send(property === 'speed' ? setAllSpeed(fraction) : setAllIntensity(fraction))
+			this.send(property === 'speed' ? setAllSpeed(fraction) : setAllIntensity(fraction), { afterLevels: true })
 			return
 		}
 		const percent = Math.round(fraction * 100)
@@ -227,7 +239,7 @@ export default class CuetyInstance extends InstanceBase {
 			value = value === 'toggle' ? !current : value === 'on'
 		}
 		// Both models only have the app's commands for this
-		this.send(appCommands.set[property](index, value))
+		this.send(appCommands.set[property](index, value), { playback: index })
 		this.#assume(property, index, value)
 		this.#readLater('properties', index)
 	}

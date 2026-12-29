@@ -19,8 +19,9 @@ export function setupActions(instance) {
 		name,
 		options: [playbackOption(), ...options],
 		callback: ({ options }) => {
-			const message = command(Number(options.index), options)
-			if (message !== undefined) instance.send(message)
+			const playback = Number(options.index)
+			const message = command(playback, options)
+			if (message !== undefined) instance.send(message, { playback })
 		},
 	})
 	const levelAction = (name, property, option) => ({
@@ -35,7 +36,7 @@ export function setupActions(instance) {
 			const index = Number(options.index)
 			// Only the LPU-2 can do the sum itself
 			if (instance.model === LPU1) instance.stepLevel(property, index, direction * options[property])
-			else instance.send(command(index, options[property]))
+			else instance.send(command(index, options[property]), { playback: index })
 		},
 	})
 
@@ -99,12 +100,7 @@ export function setupActions(instance) {
 			percentOption('speed', 'Decrease by (%)', { min: -100, default: 10 }),
 		),
 		control_playback_button_on: playbackAction('Playback Button: Press and Hold', (i) => commands.button(i, true)),
-		control_playback_button_off: {
-			name: 'Playback Button: Let Go',
-			options: [playbackOption()],
-			callback: ({ options }) =>
-				instance.send(commands.button(Number(options.index), false), undefined, { passLevels: true }),
-		},
+		control_playback_button_off: playbackAction('Playback Button: Let Go', (i) => commands.button(i, false)),
 		control_playback_go: {
 			name: 'Playback Button: Short Press (Go)',
 			options: [playbackOption()],

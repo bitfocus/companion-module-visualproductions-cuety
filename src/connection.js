@@ -59,8 +59,9 @@ export class Connection {
 	// What it calls itself, even if it can't be controlled
 	#label
 	#nextRead = 1
-	// Messages waiting to be sent. Commands go before questions
+	// Messages waiting to be sent, in the order they go: commands, then levels, then questions
 	#commands = []
+	#levels = []
 	#questions = []
 	#sendTimer
 	// Questions to the app's port that weren't answered yet, by their number
@@ -80,13 +81,17 @@ export class Connection {
 	}
 
 	/**
-	 * Send a command after the ones already waiting. With a key, it replaces a waiting one with the same key.
-	 * onDone(sent) is called when it was sent, or with false when it won't be.
-	 * Letting go of a button may not wait behind a long queue, because a short press would become a long one:
-	 * - endsPress, the number of a playback: goes ahead of everything but the press it ends and others like it
-	 * - passLevels: goes ahead of commands with a key only, so it stays in order with everything else
+	 * Send a command, or add it to the ones that are waiting. Commands for the same playback stay in order.
+	 * Options:
+	 * - playback: the number of the playback it is for, if it is for one
+	 * - levelKey: set when it sets a level. That waits until there is nothing else to send, because Set All needs
+	 *   64 of them on an LPU-1, and replaces a waiting one with the same key, so a quickly turned knob keeps up
+	 * - afterLevels: send all waiting levels first
+	 * - press: 'start' or 'end', for the button of the playback. The end goes ahead of other commands, because the
+	 *   LPU sees a short press that lasts too long as a long one
+	 * - onDone(sent): called when it was sent, or with false when it won't be
 	 */
-	send(message, key, { onDone, pressOf, endsPress, passLevels } = {}) {
+	send(message, { playback, levelKey, afterLevels, press, onDone } = {}) {
 		const text = typeof message === 'string' ? message : message.toString('hex')
 		if (!this.#open || !this.#address) {
 			this.#instance.log('warn', `Not connected, command not sent: ${text}`)
@@ -94,23 +99,25 @@ export class Connection {
 			return
 		}
 		this.#instance.log('debug', `Sending ${text}`)
-		const command = {
-			message,
-			key,
-			onDone,
-			pressOf,
-			endsPress,
-			port: Buffer.isBuffer(message) ? APP.port : this.#options.port,
+		const port = Buffer.isBuffer(message) ? APP.port : this.#options.port
+		const command = { message, port, playback, levelKey, press, onDone }
+		if (levelKey !== undefined) {
+			const waiting = this.#levels.findIndex((other) => other.levelKey === levelKey)
+			if (waiting === -1) this.#levels.push(command)
+			else this.#levels[waiting] = command
+		} else {
+			// The playback has to have its level before, for example, it starts
+			const isFirst = (level) => afterLevels || (playback !== undefined && level.playback === playback)
+			const levels = this.#levels.filter(isFirst)
+			this.#levels = this.#levels.filter((level) => !isFirst(level))
+			let position = this.#commands.length
+			if (press === 'end') {
+				const start = this.#commands.findLastIndex((other) => other.playback === playback && other.press === 'start')
+				const otherEnds = this.#commands.findIndex((other) => other.press !== 'end')
+				position = Math.max(start + 1, otherEnds === -1 ? this.#commands.length : otherEnds)
+			}
+			this.#commands.splice(position, 0, ...levels, command)
 		}
-		// Otherwise a quickly turned knob would leave a long queue. But it can't pass a command without a key, such as Go
-		const last = this.#commands.findLastIndex((other) => other.key === undefined)
-		const waiting = key === undefined ? -1 : this.#commands.findIndex((other, i) => i > last && other.key === key)
-		if (endsPress !== undefined) {
-			const mustWaitFor = (other) => other.pressOf === endsPress || other.endsPress !== undefined
-			this.#commands.splice(this.#commands.findLastIndex(mustWaitFor) + 1, 0, command)
-		} else if (passLevels) this.#commands.splice(last + 1, 0, command)
-		else if (waiting === -1) this.#commands.push(command)
-		else this.#commands[waiting] = command
 		this.#sendNext()
 	}
 
@@ -121,7 +128,7 @@ export class Connection {
 
 	/** Wait until all commands are sent */
 	async finish() {
-		while (this.#open && this.#commands.length > 0) await sleep(TIMING.spacing)
+		while (this.#open && this.#commands.length + this.#levels.length > 0) await sleep(TIMING.spacing)
 		// Closing the port straight away would lose the last one
 		await sleep(50)
 	}
@@ -139,8 +146,9 @@ export class Connection {
 		clearInterval(this.#timer)
 		clearTimeout(this.#sendTimer)
 		this.#sendTimer = undefined
-		const dropped = this.#commands
+		const dropped = [...this.#commands, ...this.#levels]
 		this.#commands = []
+		this.#levels = []
 		for (const { onDone } of dropped) onDone?.(false)
 		this.#forgetQuestions()
 	}
@@ -152,7 +160,7 @@ export class Connection {
 
 	#sendNext() {
 		if (this.#sendTimer) return
-		const next = this.#commands.shift() ?? this.#questions.shift()
+		const next = this.#commands.shift() ?? this.#levels.shift() ?? this.#questions.shift()
 		if (!next) return
 		if (next.port === APP.port && next.isQuestion) {
 			this.#asked.set(messageNumber(next.message), { ...next, tries: (next.tries ?? 0) + 1, time: Date.now() })
