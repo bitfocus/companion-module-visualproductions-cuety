@@ -182,6 +182,8 @@ export default class CuetyInstance extends InstanceBase {
 	}
 
 	setBlackout(on) {
+		// Nothing may light up at an old level
+		const options = { afterLevels: !on }
 		if (this.model === LPU1) {
 			// It can only be toggled
 			if (this.state.blackout_mode === undefined) {
@@ -189,9 +191,9 @@ export default class CuetyInstance extends InstanceBase {
 				return
 			}
 			if (this.state.blackout_mode === on) return
-			this.send(this.commands.toggleBlackout())
+			this.send(this.commands.toggleBlackout(), options)
 		} else {
-			this.send(this.commands.blackout(on))
+			this.send(this.commands.blackout(on), options)
 		}
 		this.#assume('blackout', undefined, on)
 	}

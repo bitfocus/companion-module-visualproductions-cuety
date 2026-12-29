@@ -100,22 +100,26 @@ export class Connection {
 		}
 		this.#instance.log('debug', `Sending ${text}`)
 		const port = Buffer.isBuffer(message) ? APP.port : this.#options.port
-		const command = { message, port, playback, levelKey, press, onDone }
+		const command = { message, port, playback, levelKey, afterLevels, press, onDone }
 		if (levelKey !== undefined) {
 			const waiting = this.#levels.findIndex((other) => other.levelKey === levelKey)
 			if (waiting === -1) this.#levels.push(command)
 			else this.#levels[waiting] = command
 		} else {
-			// The playback has to have its level before, for example, it starts
-			const isFirst = (level) => afterLevels || (playback !== undefined && level.playback === playback)
-			const levels = this.#levels.filter(isFirst)
-			this.#levels = this.#levels.filter((level) => !isFirst(level))
 			let position = this.#commands.length
 			if (press === 'end') {
 				const start = this.#commands.findLastIndex((other) => other.playback === playback && other.press === 'start')
 				const otherEnds = this.#commands.findIndex((other) => other.press !== 'end')
 				position = Math.max(start + 1, otherEnds === -1 ? this.#commands.length : otherEnds)
 			}
+			// The playback has to have its level before, for example, it starts. But a level can't go ahead of an
+			// older command that changes it too
+			const isBlocked = this.#commands
+				.slice(position)
+				.some((other) => other.afterLevels || (other.playback === playback && other.press === undefined))
+			const isFirst = (level) => afterLevels || (playback !== undefined && level.playback === playback && !isBlocked)
+			const levels = this.#levels.filter(isFirst)
+			this.#levels = this.#levels.filter((level) => !isFirst(level))
 			this.#commands.splice(position, 0, ...levels, command)
 		}
 		this.#sendNext()

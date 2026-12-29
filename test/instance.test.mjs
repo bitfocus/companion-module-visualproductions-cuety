@@ -279,6 +279,35 @@ test('commands keep their order when a level is set twice', async () => {
 	assert.deepEqual(lpu.commands(), ['pb09/re', 'pb01/in=0', 'pb01/re', 'pb01/in=100'])
 })
 
+test('levels stay behind older commands that change them, and ahead of the end of blackout', async () => {
+	const { lpu, t } = await startBoth({ poll: false })
+	const { spacing } = Module.TIMING
+	Module.TIMING.spacing = 15
+	cleanups.push(() => (Module.TIMING.spacing = spacing))
+	// The first press ends while the rest is still waiting
+	await Promise.all([
+		...Array.from({ length: 10 }, (_, i) => t.run('control_playback_go', { index: i + 1 })),
+		t.run('set_all_intensity', { intensity: 0.5 }),
+		t.run('set_intensity', { index: 1, intensity: 100 }),
+	])
+	await waitFor(() => lpu.commands().includes('pb01/in=100'), 'the level')
+	await waitFor(() => lpu.commands().includes('pb10/bu=0'), 'the last press')
+	const commands = lpu.commands()
+	const setAll = commands.findIndex((command) => command.startsWith('pbxx/int='))
+	assert.ok(setAll >= 0 && setAll < commands.indexOf('pb01/in=100'), commands.join(', '))
+	assert.ok(commands.indexOf('pb01/bu=0') < setAll, commands.join(', '))
+
+	await t.run('set_blackout', { blackout: '1' })
+	await waitFor(() => lpu.blackout === 1, 'blackout')
+	const before = lpu.commands().length
+	await Promise.all([
+		...[1, 2, 3, 4].map((index) => t.run('set_intensity', { index, intensity: 0 })),
+		t.run('set_blackout', { blackout: '0' }),
+	])
+	await waitFor(() => lpu.blackout === 0, 'the end of blackout')
+	assert.deepEqual(lpu.commands().slice(before), [...[1, 2, 3, 4].map((i) => `pb0${i}/in=0`), 'blackout=0'])
+})
+
 test('changing the LPU clears the old state', async () => {
 	const { lpu, t } = await startBoth()
 	lpu.set(1, 'ac', 1)
