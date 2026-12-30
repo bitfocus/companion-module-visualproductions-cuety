@@ -113,7 +113,8 @@ export function setupActions(instance) {
 		},
 		playback_toggle: {
 			name: 'Start or Release Playback',
-			description: 'Releases the playback when it is active, and starts it otherwise',
+			description:
+				'Releases the playback when it is active, and starts it otherwise. Can not start it in Go Mode Flash or Solo',
 			options: [playbackOption()],
 			callback: ({ options }) => instance.togglePlayback(Number(options.index)),
 		},

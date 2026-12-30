@@ -219,6 +219,17 @@ export async function startModule({
 		const defaults = Object.fromEntries(definition.options.map((field) => [field.id, field.default]))
 		return execute({ actionId, options: parseOptions(definition, wrapAll({ ...defaults, ...options }), expressions) })
 	}
+	/** Do what a button made from a preset does. part is down, up, rotate_left or rotate_right */
+	t.runPreset = async (presetId, part, values = {}) => {
+		const local = (name) => `$(local:${name})`
+		const expressions = Object.fromEntries(Object.entries(values).map(([name, value]) => [local(name), value]))
+		for (const { actionId, options } of t.presets[presetId].steps[0][part]) {
+			// Companion leaves out what an action doesn't have, such as the playback for Release All
+			const known = t.actions[actionId].options.map(({ id }) => id)
+			const used = Object.fromEntries(Object.entries(options).filter(([id]) => known.includes(id)))
+			await t.run(actionId, used, expressions)
+		}
+	}
 	/** Press a button saved by an older version of the module */
 	t.runSaved = async (actionId, options, context) => execute(await t.upgradeAction(actionId, options, context))
 

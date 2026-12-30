@@ -21,7 +21,11 @@ Existing connections and buttons keep working. But if you use the intensity or s
 
 - Intensity and speed variables are always percentages. They used to switch between percentages and fractions such as 0.5.
 - The cue variable of a stopped playback is always `-`. It used to be 256 at times.
+- The intensity, speed and cue variables are numbers. They used to be text, so a comparison such as `=== '5'` has to become `== 5`.
 - Playback Button: Short Press (Go) takes a tenth of a second instead of half a second. If a playback's button is set to Flash or Solo in the Cuety app, it now only flashes for a moment. Use Press and Hold and Let Go for those.
+- Playback Button: Long Press (Release) holds the button for 1.25 seconds instead of 1.
+- Set Playback Intensity can be 0. The lowest used to be 1.
+- Some actions have clearer names, such as Playback Button: Long Press (Release), which was Control Playback Button (Release).
 - The connection status shows whether the LPU is answering.
 
 ### Fixed

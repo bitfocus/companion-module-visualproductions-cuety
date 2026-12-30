@@ -205,9 +205,12 @@ test('changes the settings of a playback on an LPU-1, without polling', async ()
 	const cases = [
 		['set_go_mode', 'flash', '29 21 7 02000000', 'go_mode', 'flash'],
 		['set_repeat', 'off', '29 2e 7 03000000', 'repeat', 'off'],
-		['set_background', 'on', '29 1e 7 01000000', 'background', true],
+		['set_background', '1', '29 1e 7 01000000', 'background', true],
 		['set_exclusive', 'toggle', '29 3a 7 00000000', 'exclusive', false],
 		['set_background', 'toggle', '29 1e 7 00000000', 'background', false],
+		// As an expression with one of the module's own variables gives
+		['set_background', true, '29 1e 7 01000000', 'background', true],
+		['set_background', false, '29 1e 7 00000000', 'background', false],
 	]
 	for (const [actionId, value, expected, property, shown] of cases) {
 		await t.run(actionId, { index: 7, value })
@@ -376,6 +379,10 @@ test('quick steps on an LPU-1 add up, and stop at the limits', async () => {
 	await waitFor(() => Math.round(lpu.playbacks[2].in * 100) === 90, 'the steps')
 	await t.run('increment_intensity', { index: 3, intensity: 50 })
 	await waitFor(() => lpu.playbacks[2].in === 1, 'full')
+	await t.run('decrement_intensity', { index: 3, intensity: 100 })
+	await t.run('decrement_intensity', { index: 3, intensity: 10 })
+	await waitFor(() => lpu.playbacks[2].in === 0, 'zero')
+	assert.equal(t.variables.playback_intensity_3, 0)
 	await t.run('decrement_speed', { index: 3, speed: 30 })
 	await waitFor(() => Math.round(lpu.playbacks[2].sp * 100) === -30, 'the speed')
 })
@@ -522,6 +529,121 @@ test('toggling starts a playback, and releases it when it is active', async () =
 	await waitFor(() => t.variables.playback_state_4 === 'stopping', 'the fade')
 	await t.run('playback_toggle', { index: 4 })
 	await lastCommand(lpu, '29 22 4 00000000')
+})
+
+test('does not start a playback that would only blink', async () => {
+	const { lpu, t } = await startLpu1({}, ({ playbacks }) => {
+		playbacks[3].mode = 2
+		playbacks[4].mode = 3
+	})
+	for (const index of [4, 5]) {
+		await t.run('playback_toggle', { index })
+		assert.ok(t.logs.some(({ message }) => message.startsWith(`Playback ${index} not started`)))
+	}
+	// It can still be released
+	assert.deepEqual(lpu.commands(), [])
+	lpu.setState(4, 3, 0)
+	await waitFor(() => t.variables.playback_state_4 === 'running', 'the state')
+	await t.run('playback_toggle', { index: 4 })
+	await lastCommand(lpu, '29 42 4')
+	assert.equal(lpu.commands().length, 1)
+})
+
+test('reads the Go Mode again when it stops a playback from starting', async () => {
+	const { lpu, t } = await startLpu1({ poll: false }, ({ playbacks }) => (playbacks[3].mode = 2))
+	// Changed in the app, which is not reported
+	lpu.playbacks[3].mode = 0
+	await t.run('playback_toggle', { index: 4 })
+	await waitFor(() => t.variables.playback_go_mode_4 === 'go', 'the real mode')
+	await t.run('playback_toggle', { index: 4 })
+	await lastCommand(lpu, '29 22 4 00000000')
+})
+
+test('uses the state from the app when an LPU-2 does not tell whether a playback is active', async () => {
+	const app = await appLpu({ label: 'LPU-2' })
+	app.setState(3, 3, 0)
+	const lpu = await fakeLpu2()
+	cleanups.push(() => lpu.close())
+	// Other devices took all of its places
+	for (let i = 0; i < 4; i++) lpu.clients.push({ address: '127.0.0.1', port: noPort })
+	const t = await start({ port: lpu.port, poll: false })
+	await waitFor(
+		() => t.variables.playback_state_3 === 'running' && t.variables.playback_state_4 === 'stopped',
+		'states',
+	)
+	assert.equal(t.variables.playback_active_3, '')
+	await t.run('playback_toggle', { index: 3 })
+	await lastCommand(lpu, 'pb03/re')
+	await t.run('playback_toggle', { index: 4 })
+	await lastCommand(lpu, 'pb04/bu=0')
+})
+
+test('does nothing to a playback when it is not known whether it is active', async () => {
+	const lpu = await appLpu()
+	lpu.setState(60, 3, 0)
+	// Playback 60 is one of the last to be read
+	const { spacing } = Module.TIMING
+	Module.TIMING.spacing = 20
+	cleanups.push(() => (Module.TIMING.spacing = spacing))
+	const t = await start({ poll: false })
+	await waitFor(() => t.status() === 'ok', 'the connection')
+	assert.equal(t.variables.playback_active_60, '')
+	await t.run('playback_toggle', { index: 60 })
+	assert.ok(t.logs.some(({ message }) => message.startsWith('Playback 60 not started or released')))
+	await waitFor(() => t.variables.playback_active_60 === true, 'the state')
+	assert.deepEqual(lpu.commands(), [])
+	await t.run('playback_toggle', { index: 60 })
+	await lastCommand(lpu, '29 42 60')
+})
+
+test('does not show a setting as changed when the port of the app is blocked', async () => {
+	const lpu = await fakeLpu2()
+	cleanups.push(() => lpu.close())
+	const t = await start({ port: lpu.port })
+	await waitFor(() => t.status() === 'ok', 'the connection')
+	await t.run('set_go_mode', { index: 1, value: 'flash' })
+	assert.equal(t.variables.playback_go_mode_1, '')
+	assert.ok(t.logs.some(({ message }) => message.startsWith('Go Mode of playback 1 may not have changed')))
+})
+
+test('ready-made buttons for the settings do what they say', async () => {
+	const { lpu, t } = await startLpu1()
+	const cases = {
+		set_go_mode_go: '29 21 7 00000000',
+		set_go_mode_toggle: '29 21 7 01000000',
+		set_go_mode_flash: '29 21 7 02000000',
+		set_go_mode_solo: '29 21 7 03000000',
+		set_repeat_loop: '29 2e 7 00000000',
+		set_repeat_bounce: '29 2e 7 01000000',
+		set_repeat_random: '29 2e 7 02000000',
+		set_repeat_off: '29 2e 7 03000000',
+		set_background: '29 1e 7 01000000',
+		set_exclusive: '29 3a 7 00000000',
+	}
+	const settings = Object.keys(t.presets).filter((id) => id.startsWith('set_'))
+	assert.deepEqual(settings.sort(), Object.keys(cases).sort())
+	for (const [presetId, expected] of Object.entries(cases)) {
+		await t.runPreset(presetId, 'down', { playback: 7 })
+		await lastCommand(lpu, expected)
+	}
+})
+
+test('a value in a local variable follows every kind of change', async () => {
+	const { lpu, t } = await startLpu1({ poll: false })
+	const value = (property) => t.feedback('playback_value', { index: 2, property })
+	const [button, active, state, cue, mode] = [
+		await value('button'),
+		await value('active'),
+		await value('state'),
+		await value('cue'),
+		await value('go_mode'),
+	]
+	await t.run('control_playback_button_on', { index: 2 })
+	await waitFor(() => button() === true, 'the button')
+	lpu.setState(2, 3, 4)
+	await waitFor(() => active() === true && state() === 'running' && cue() === 5, 'the state')
+	await t.run('set_go_mode', { index: 2, value: 'solo' })
+	await waitFor(() => mode() === 'solo', 'the setting')
 })
 
 test('the preset list shows the names of the playbacks', async () => {
