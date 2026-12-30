@@ -8,12 +8,14 @@ Requires Companion 5.1 or later.
 
 - **Address**: the IP address or hostname of the LPU. The module finds out by itself which model it is.
 - **LPU-2 port**: 7000, unless your network changes it. Not used for an LPU-1.
-- **Poll for active cue and other updates**: checks the LPU's state all the time. Leave this on to be sure that nothing is missed. When it is off, the module reads everything once when it connects, and then only shows the changes the LPU reports by itself.
+- **Poll for active cue and other updates**: checks the LPU's state all the time. Leave this on to be sure that nothing is missed. When it is off, the module reads everything once when it connects, and then only shows the changes the LPU reports by itself. It doesn't report a changed name, number of cues, Go Mode, Repeat or Exclusive setting. With this on, those can take up to 20 seconds to show up.
 - **Local port**: the port on the Companion computer that the LPU answers to. Several connections can use the same one. Only change it if the module says that another program uses it.
 
 It takes a few seconds after connecting to read everything.
 
 The LPU-2 only sends its changes to the first four devices that contact it after it is powered on. If changes only show up when polling, power cycle the LPU-2 to clear that list.
+
+An LPU-1 also reports its changes to only a few devices at a time, and the Cuety app is one of them. Leave polling on if anything else controls the same LPU-1.
 
 ### Differences between the LPU-1 and LPU-2
 
@@ -33,11 +35,11 @@ The Cuety app only knows speeds in steps of 10%. While it is open and connected 
 
 - Set, increase or decrease the intensity or speed of a playback
 - Press a playback's button: a short press is Go, and a long press releases the playback
-- Start a playback, or release it when it is already active
+- Start a playback, or release it when it is already active. This can't start a playback with Go Mode Flash or Solo, as those only run while their button is held. If the LPU doesn't report the Go Mode, such a playback only flashes for a moment
 - Release a playback, or all of them
 - Flash a playback: it runs from On until Off
 - Turn blackout on or off, or toggle it
-- Change the Go Mode, Repeat, Background or Exclusive setting of a playback, which are behind PROPS in the Cuety app. This changes the setting in the LPU itself, so it stays that way
+- Change the Go Mode, Repeat, Background or Exclusive setting of a playback, which are behind PROPS in the Cuety app. This changes the setting in the LPU itself, so it stays that way. In an expression, Background and Exclusive can be true, false or `toggle`
 - Go forward to the next cue, or start a playback that is stopped
 - LPU-2 only: go back, jump to a cue, or set the intensity or speed of all playbacks
 

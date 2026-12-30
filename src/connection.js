@@ -33,8 +33,8 @@ const APP_ONLY = ['name', 'state', 'cues', 'blackout', ...Object.keys(SETTINGS)]
 /**
  * The UDP connection to an LPU. It finds out by itself which model it is.
  *
- * An LPU-2 is controlled through its documented protocol. It sends changes to the last clients it heard from there,
- * but only remembers four (by address and port) until it is power cycled. So always send from the same port, or every
+ * An LPU-2 is controlled through its documented protocol. It sends changes to the first four clients (by address
+ * and port) that contact it there, until it is power cycled. So always send from the same port, or every
  * restart would take up another place. Companion shares that port between connections, so several LPUs can be used.
  *
  * An LPU-1 only has the protocol of the Cuety app. The LPU-2 has that too, and it is used for what the documented one

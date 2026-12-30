@@ -9,6 +9,7 @@ import { fakeLpu2 } from './fake-lpu2.mjs'
 // Never use the real port of the Cuety app, which may be running on this computer. Nothing answers here
 Module.APP.port = 9
 // Fast enough for tests, in the same proportions as the real ones
+const realSpacing = Module.TIMING.spacing
 Object.assign(Module.TIMING, { poll: 40, heartbeat: 60, reopen: 100, spacing: 1, retry: 60 })
 
 const cleanups = []
@@ -66,6 +67,73 @@ test('Companion accepts every definition and preset', async () => {
 test('presets show variables through the connection label', async () => {
 	const { t } = await startBoth()
 	assert.match(t.presets.playback_go.style.text, /\$\(test:playback_name_\$\(local:playback\)\)/)
+	await t.instance.configUpdateAndLabel('other', t.config, {})
+	assert.match(t.presets.playback_go.style.text, /\$\(other:playback_name_\$\(local:playback\)\)/)
+})
+
+test('ready-made buttons do what they say', async () => {
+	const { lpu, t } = await startBoth()
+	await waitFor(() => t.variables.playback_active_3 === false, 'the state')
+	const press = ['pb03/bu=1', 'pb03/bu=0']
+	const cases = {
+		playback_go: { down: ['pb03/bu=1'], up: ['pb03/bu=0'] },
+		playback_toggle: { down: press },
+		playback_flash: { down: ['pb03/fl=1'], up: ['pb03/fl=0'] },
+		playback_release: { down: ['pb03/re'] },
+		playback_status: { down: [] },
+		playback_forward: { down: ['pb03/go+'] },
+		playback_back: { down: ['pb03/go-'] },
+		cue_jump: { down: ['pb03/ju=2'] },
+		intensity_knob: { down: ['pb03/in=100'], rotate_left: ['pb03/in=--5'], rotate_right: ['pb03/in=++5'] },
+		intensity_up: { down: ['pb03/in=++10'] },
+		intensity_down: { down: ['pb03/in=--10'] },
+		intensity_full: { down: ['pb03/in=100'] },
+		intensity_half: { down: ['pb03/in=50'] },
+		intensity_zero: { down: ['pb03/in=0'] },
+		speed_knob: { down: ['pb03/sp=0'], rotate_left: ['pb03/sp=--10'], rotate_right: ['pb03/sp=++10'] },
+		speed_up: { down: ['pb03/sp=++10'] },
+		speed_down: { down: ['pb03/sp=--10'] },
+		speed_normal: { down: ['pb03/sp=0'] },
+		blackout: { down: ['blackout=1'] },
+		blackout_on: { down: ['blackout=1'] },
+		blackout_off: { down: ['blackout=0'] },
+		release_all: { down: ['release'] },
+		active: { down: [] },
+		all_full: { down: ['pbxx/int=1'] },
+		all_half: { down: ['pbxx/int=0.5'] },
+		all_normal_speed: { down: ['pbxx/spd=0'] },
+	}
+	// Those for the settings are tested with the protocol of the app
+	const others = Object.keys(t.presets).filter((id) => !id.startsWith('set_'))
+	assert.deepEqual(others.sort(), Object.keys(cases).sort())
+	for (const [presetId, parts] of Object.entries(cases)) {
+		for (const [part, actions] of Object.entries(t.presets[presetId].steps[0])) {
+			const expected = parts[part] ?? []
+			assert.ok(part in parts || actions.length === 0, `${presetId} also does something on ${part}`)
+			const before = lpu.commands().length
+			await t.runPreset(presetId, part, { playback: 3, cue: 2 })
+			const sent = () => lpu.commands().slice(before)
+			await waitFor(() => sent().length >= expected.length, `${presetId} ${part}: ${expected}, got ${sent()}`)
+			assert.deepEqual(sent(), expected, `${presetId} ${part}`)
+		}
+	}
+})
+
+test('a new connection starts with the right settings', async () => {
+	const t = await startModule({ config: {}, firstRun: true })
+	cleanups.push(t.destroy)
+	assert.deepEqual(t.config, { host: '', port: 7000, poll: true, localPort: 17000 })
+})
+
+test('leaves time between messages, as an LPU loses some otherwise', async () => {
+	const { lpu, t } = await startBoth({ poll: false })
+	const { spacing } = Module.TIMING
+	Module.TIMING.spacing = realSpacing
+	cleanups.push(() => (Module.TIMING.spacing = spacing))
+	const start = Date.now()
+	await Promise.all(Array.from({ length: 21 }, (_, i) => t.run('release_playback', { index: i + 1 })))
+	await waitFor(() => lpu.commands().length === 21, 'all commands')
+	assert.ok(Date.now() - start >= 20 * 10, `took ${Date.now() - start} ms`)
 })
 
 test('sends the documented command for each action', async () => {
@@ -156,6 +224,16 @@ test('feedbacks follow the LPU', async () => {
 	lpu.set(2, 'ac', 0)
 	await waitFor(() => !active(), 'the feedback to turn off')
 	assert.equal(button(), true)
+})
+
+test('a value in a local variable follows an LPU-2', async () => {
+	const { lpu, t } = await startBoth({ poll: false })
+	const active = await t.feedback('playback_value', { index: 2, property: 'active' })
+	const cue = await t.feedback('playback_value', { index: 2, property: 'cue' })
+	lpu.set(2, 'ac', 1)
+	await waitFor(() => active() === true, 'active')
+	lpu.set(2, 'cue', 5)
+	await waitFor(() => cue() === 5, 'the cue')
 })
 
 test('flash shows the playback running, and no cue when it stops', async () => {
@@ -306,12 +384,17 @@ test('levels stay behind older commands that change them, and ahead of the end o
 	])
 	await waitFor(() => lpu.blackout === 0, 'the end of blackout')
 	assert.deepEqual(lpu.commands().slice(before), [...[1, 2, 3, 4].map((i) => `pb0${i}/in=0`), 'blackout=0'])
+
+	await Promise.all([t.run('set_speed', { index: 1, speed: 20 }), t.run('set_all_speed', { speed: 0 })])
+	await lastCommand(lpu, 'pbxx/spd=0')
+	assert.equal(lpu.commands().at(-2), 'pb01/sp=20')
 })
 
 test('changing the LPU clears the old state', async () => {
 	const { lpu, t } = await startBoth()
 	lpu.set(1, 'ac', 1)
-	await waitFor(() => t.variables.playback_active_1 === true, 'the state')
+	const active = await t.feedback('playback_active', { index: 1 })
+	await waitFor(() => t.variables.playback_active_1 === true && active(), 'the state')
 	await t.instance.configUpdateAndLabel(
 		'test',
 		{ host: '127.0.0.9', port: lpu.port, localPort: await freePort(), poll: true },
@@ -319,6 +402,7 @@ test('changing the LPU clears the old state', async () => {
 	)
 	assert.equal(t.variables.playback_active_1, '')
 	assert.notEqual(t.status(), 'ok')
+	await waitFor(() => !active(), 'the feedback to clear')
 })
 
 test('a missing or invalid address or port is a config problem', async () => {
@@ -330,7 +414,7 @@ test('a missing or invalid address or port is a config problem', async () => {
 })
 
 test('the address can be a hostname', async () => {
-	const { lpu, t } = await startBoth({ host: 'localhost' })
+	const { lpu, t } = await startBoth({ host: ' localhost ' })
 	await t.run('release_playback', { index: 3 })
 	await lastCommand(lpu, 'pb03/re')
 	lpu.set(1, 'ac', 1)
@@ -425,6 +509,10 @@ test('feedback colors saved by version 1 become the button style', async () => {
 	const { updatedFeedbacks } = await t.instance.upgradeActionsAndFeedbacks(null, [], [feedback])
 	assert.deepEqual(Object.keys(updatedFeedbacks[0].options), ['index'])
 	assert.deepEqual(updatedFeedbacks[0].style, { color: 1, bgcolor: 2 })
+	// Saved without colors, it keeps the ones it had
+	const blackout = { ...feedback, feedbackId: 'blackout_mode', upgradeIndex: -1, options: {} }
+	const { updatedFeedbacks: upgraded } = await t.instance.upgradeActionsAndFeedbacks(null, [], [blackout])
+	assert.deepEqual(upgraded[0].style, { color: 0xffffff, bgcolor: 0x64ff00 })
 	const active = await t.savedFeedback('playback_active', { index: 1, fg: 1, bg: 2 })
 	lpu.set(1, 'ac', 1)
 	await waitFor(active, 'the feedback')

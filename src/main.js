@@ -64,8 +64,8 @@ export default class CuetyInstance extends InstanceBase {
 	}
 
 	async destroy() {
-		clearTimeout(this.#presetTimer)
 		await this.#disconnect()
+		clearTimeout(this.#presetTimer)
 	}
 
 	#connect() {
@@ -163,10 +163,29 @@ export default class CuetyInstance extends InstanceBase {
 
 	/** Release a playback that is active, or start it */
 	togglePlayback(index) {
-		const isActive = this.state[variableId('active', index)] === true
-		const isStopping = this.state[variableId('state', index)] === 'stopping'
-		if (isActive && !isStopping) this.send(this.commands.release(index), { playback: index })
-		else this.pressButton(index, SHORT_PRESS)
+		const state = this.state[variableId('state', index)]
+		// An LPU-2 may not answer this when four other devices contacted it first, but it does tell the app the state
+		const isActive = this.state[variableId('active', index)] ?? (state && !['empty', 'stopped'].includes(state))
+		if (isActive === undefined) {
+			this.log('warn', `Playback ${index} not started or released: the LPU has not reported whether it is active`)
+			return
+		}
+		if (isActive && state !== 'stopping') {
+			this.send(this.commands.release(index), { playback: index })
+			return
+		}
+		// In these modes it only runs while its button is held
+		const mode = this.state[variableId('go_mode', index)]
+		if (mode === 'flash' || mode === 'solo') {
+			this.log(
+				'warn',
+				`Playback ${index} not started: its Go Mode is ${mode}, so it only runs while its button is held`,
+			)
+			// It may have been changed in the Cuety app since it was read
+			this.connection?.read('properties', index)
+			return
+		}
+		this.pressButton(index, SHORT_PRESS)
 	}
 
 	/** Go to the next cue, or start the playback */
@@ -220,17 +239,20 @@ export default class CuetyInstance extends InstanceBase {
 
 	/** Change one of the settings behind PROPS in the Cuety app */
 	setSetting(property, index, value) {
-		if (!SETTINGS[property].choices) {
-			const current = this.state[variableId(property, index)]
+		const { name, choices } = SETTINGS[property]
+		const current = this.state[variableId(property, index)]
+		if (!choices) {
 			if (value === 'toggle' && current === undefined) {
 				this.log('warn', `Playback ${index} not changed: the LPU has not reported its settings`)
 				return
 			}
-			value = value === 'toggle' ? !current : value === 'on'
+			value = value === 'toggle' ? !current : value === '1'
 		}
 		// Both models only have the app's commands for this
 		this.send(appCommands.set[property](index, value), { playback: index })
-		this.#assume(property, index, value)
+		// Without any answer on the app's port, it may not have arrived either
+		if (current !== undefined) this.#assume(property, index, value)
+		else this.log('warn', `${name} of playback ${index} may not have changed: the LPU has not reported its settings`)
 		this.#readLater('properties', index)
 	}
 
@@ -316,7 +338,7 @@ export default class CuetyInstance extends InstanceBase {
 				type: 'checkbox',
 				id: 'poll',
 				label: 'Poll for active cue and other updates',
-				tooltip: 'Ask the LPU for its state every second',
+				tooltip: 'Keep asking the LPU for its state. Names and settings can take up to 20 seconds to update',
 				width: 6,
 				default: true,
 			},

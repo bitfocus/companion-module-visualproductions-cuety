@@ -26,8 +26,12 @@ export function cueOption(id) {
 export const capitalized = (text) => text[0].toUpperCase() + text.slice(1)
 const named = (ids) => ids.map((id) => ({ id, label: capitalized(id) }))
 
-/** The choices for a setting that is on or off */
-export const SWITCH = named(['on', 'off', 'toggle'])
+/** The choices for a setting that is on or off. Companion also accepts true and false for 1 and 0 */
+export const SWITCH = [
+	{ id: '1', label: 'On' },
+	{ id: '0', label: 'Off' },
+	{ id: 'toggle', label: 'Toggle' },
+]
 
 /** The settings behind the PROPS button of the Cuety app, by property */
 export const SETTINGS = {

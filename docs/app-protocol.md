@@ -71,7 +71,7 @@ Unasked, playback 7 is stopping:   29 81 2400 0600 0000 0000 0000 0400 0000 0000
 ## Behaviour to know about
 
 - **Counter**: the LPU ignores a message with the same counter as the last one. Use another one for every message, also when sending something again.
-- **Lost messages**: an LPU loses some when more than about five arrive together. The module leaves 15 ms between messages, and asks again when there is no answer.
+- **Lost messages**: an LPU loses some when more than about five arrive together. The module leaves 15 ms between messages, and repeats a question that gets no answer. It doesn't repeat commands.
 - **Who gets unasked messages**: there is nothing to sign up for. The LPU remembers the address and port of whoever sends it a message with this header, and reports changes to them. It only remembers a few, and a new one takes the place of the one it heard from longest ago. An LPU-2 had up to four at a time in the recordings. An LPU-1 had two, but others on the network may have taken places that the recordings don't show. After a few minutes of silence it seems to forget a client too. So always send from the same port, and send something regularly. The documented protocol of the LPU-2 is different: there, the first four stay until it is power cycled.
 - **When someone new appears**: everyone the LPU remembers gets 64 messages `29 81 0000`, one for each playback, with value 0. Ignore them.
 - **Levels**: while a level moves, unasked messages about it come about every 80 to 100 ms, and the last one can be missing. The answer to the command has the final value.
@@ -204,4 +204,6 @@ The app also uses these, and the LPU answers them. Nothing in the module needs t
 - `3d 1d 4a00`: sent about every 10 seconds. The answer is a copy.
 - Objects `0b`, `1f`, `2c` and `2d`: mostly read when the app connects. Object `2c`, fields `3f` and `35`, are set when its editor opens and closes.
 - Unasked messages with field `00`, on objects `1f`, `29`, `2b` and `2c`. Apart from the 64 described above, they come when the show is edited.
+- Other unasked messages, seen on the LPU-2: object `2c` with fields `32`, `3b` and `45`, and object `2d` with field `32`.
+- Value types `05` to `08`, used by objects `2c` and `2d`.
 - Short messages that start with `00`, which the app repeats every 5 seconds. A question is 9 bytes: `00`, a number in bytes 1-2, and zeros. The answer puts the length in byte 8, and then the value. Number `09` is the firmware version (`01 1f` is 1.31) and `11` is the name of the LPU.

@@ -47,8 +47,9 @@ export const GO_MODES = ['go', 'toggle', 'flash', 'solo']
 export const REPEATS = ['loop', 'bounce', 'random', 'off']
 const isActive = (number) => number >= STATES.indexOf('starting')
 
-let counter = 0
-// The LPU ignores a message with the same number as the last one
+// The LPU ignores a message with the same number as the last one. Several connections to it can share a port, so don't
+// let them all start at the same number
+let counter = Math.floor(Math.random() * 0xffff)
 const nextNumber = () => (counter = (counter % 0xffff) + 1)
 
 function message(object, type, field, index = 1, value = Buffer.alloc(0)) {
