@@ -5,7 +5,7 @@ import { Connection, LPU1, LPU2, TIMING } from './connection.js'
 import { feedbacksFor, setupFeedbacks } from './feedbacks.js'
 import { SETTINGS } from './options.js'
 import { setupPresets } from './presets.js'
-import { PLAYBACK_COUNT, commands } from './protocol.js'
+import { commands } from './protocol.js'
 import { DEFAULT_LOCAL_PORT, DEFAULT_PORT, upgradeScripts } from './upgrades.js'
 import { setupVariables, summary, variableId } from './variables.js'
 
@@ -216,18 +216,6 @@ export default class CuetyInstance extends InstanceBase {
 		this.#assume(property, index, value)
 		// The Cuety app may round it
 		this.#readLater(property, index)
-	}
-
-	/** Set the intensity (0 to 1) or speed (-1 to 1) of all playbacks */
-	setAllLevels(property, fraction) {
-		if (this.model !== LPU1) {
-			const { setAllIntensity, setAllSpeed } = this.commands
-			this.send(property === 'speed' ? setAllSpeed(fraction) : setAllIntensity(fraction), { afterLevels: true })
-			return
-		}
-		const percent = Math.round(fraction * 100)
-		// An LPU-1 has to be told for each playback, which takes about a second
-		for (let index = 1; index <= PLAYBACK_COUNT; index++) this.setLevel(property, index, percent)
 	}
 
 	/** Change one of the settings behind PROPS in the Cuety app */

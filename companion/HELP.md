@@ -19,9 +19,9 @@ The LPU-2 only sends its changes to the first four devices that contact it after
 
 The LPU-1 has no official way to be controlled by other systems. The module talks to it in the same way as the Cuety app, on UDP port 16945. This was worked out by watching the app, and tested with firmware 1.31 on an LPU-1 and 1.33 on an LPU-2. Another firmware version may behave differently.
 
-These actions only work with an LPU-2, and are not shown for an LPU-1: go back and jump to cue.
+These actions only work with an LPU-2, and are not shown for an LPU-1: go back, jump to cue, and setting the intensity or speed of all playbacks.
 
-Two actions work differently on an LPU-1. Setting the intensity or speed of all playbacks goes through them one by one, which takes about a second. Go forward presses the playback's button, so it only works while the Go Mode of the playback is Go.
+One action works differently on an LPU-1. Go forward presses the playback's button, so it only works while the Go Mode of the playback is Go.
 
 The LPU-2 has an official way, which the module uses for most things. For what that can't do, it also uses the app's way: showing playback names, states, cue counts, settings and blackout, and changing the settings. If a firewall blocks port 16945, only those don't work.
 

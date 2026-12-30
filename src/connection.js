@@ -84,8 +84,8 @@ export class Connection {
 	 * Send a command, or add it to the ones that are waiting. Commands for the same playback stay in order.
 	 * Options:
 	 * - playback: the number of the playback it is for, if it is for one
-	 * - levelKey: set when it sets a level. That waits until there is nothing else to send, because Set All needs
-	 *   64 of them on an LPU-1, and replaces a waiting one with the same key, so a quickly turned knob keeps up
+	 * - levelKey: set when it sets a level. That waits until there is nothing else to send, so that many of them don't
+	 *   hold up a button, and replaces a waiting one with the same key, so a quickly turned knob keeps up
 	 * - afterLevels: send all waiting levels first
 	 * - press: 'start' or 'end', for the button of the playback. The end goes ahead of other commands, because the
 	 *   LPU sees a short press that lasts too long as a long one

@@ -8,7 +8,7 @@ export const SHORT_PRESS = 100
 const LONG_PRESS = 1250
 
 // The protocol of the Cuety app doesn't seem to have these
-const LPU2_ONLY = ['playback_goback', 'playback_jump']
+const LPU2_ONLY = ['playback_goback', 'playback_jump', 'set_all_intensity', 'set_all_speed']
 
 export const isAvailable = (instance, actionId) => instance.model !== LPU1 || !LPU2_ONLY.includes(actionId)
 
@@ -152,7 +152,7 @@ export function setupActions(instance) {
 					range: true,
 				},
 			],
-			callback: ({ options }) => instance.setAllLevels('intensity', options.intensity),
+			callback: ({ options }) => instance.send(commands.setAllIntensity(options.intensity), { afterLevels: true }),
 		},
 		set_all_speed: {
 			name: 'Set All Speed',
@@ -168,7 +168,7 @@ export function setupActions(instance) {
 					range: true,
 				},
 			],
-			callback: ({ options }) => instance.setAllLevels('speed', options.speed),
+			callback: ({ options }) => instance.send(commands.setAllSpeed(options.speed), { afterLevels: true }),
 		},
 		release_all: {
 			name: 'Release All Playbacks',

@@ -155,7 +155,9 @@ test('finds an LPU-1 by itself, and only offers what it can do', async () => {
 	const { t } = await startLpu1()
 	await assertDefinitionsAreValid(t)
 	assert.ok(t.logs.some(({ message }) => message === 'Found an LPU-1'))
-	assert.ok(!('playback_jump' in t.actions) && !('playback_goback' in t.actions))
+	for (const id of ['playback_jump', 'playback_goback', 'set_all_intensity', 'set_all_speed']) {
+		assert.ok(!(id in t.actions), id)
+	}
 	assert.ok(!('playback_back' in t.presets) && !('cue_jump' in t.presets))
 	assert.ok('control_playback_go' in t.actions && 'playback_go' in t.presets)
 	assert.ok('control_playback_flash' in t.actions && 'playback_flash' in t.presets)
@@ -219,16 +221,18 @@ test('changes the settings of a playback on an LPU-1, without polling', async ()
 	await waitFor(() => t.variables.playback_go_mode_7 === 'solo', 'the real setting')
 })
 
-test('sets all playbacks and goes forward on an LPU-1', async () => {
+/** Actions that give every playback the same level */
+const setEvery = (property, value) =>
+	Array.from({ length: 64 }, (_, i) => [`set_${property}`, { index: i + 1, [property]: value }])
+const runAll = (t, ...actions) => Promise.all(actions.map(([id, options]) => t.run(id, options)))
+
+test('sets many levels and goes forward on an LPU-1', async () => {
 	const { lpu, t } = await startLpu1({ poll: false })
-	// The second one replaces what the first one hasn't sent yet
-	await t.run('set_all_intensity', { intensity: 0.9 })
-	await t.run('set_all_intensity', { intensity: 0.5 })
+	// The second ones replace what hasn't been sent yet
+	await runAll(t, ...setEvery('intensity', 90), ...setEvery('intensity', 50))
 	await waitFor(() => lpu.playbacks.every((pb) => Math.abs(pb.in - 0.5) < 1e-6), 'all intensities')
 	assert.ok(lpu.commands().length < 70, `${lpu.commands().length} commands`)
 	assert.equal(t.variables.playback_intensity_64, 50)
-	await t.run('set_all_speed', { speed: -0.25 })
-	await waitFor(() => lpu.playbacks.every((pb) => pb.sp === -0.25), 'all speeds')
 
 	await t.run('playback_goforward', { index: 7 })
 	await lastCommand(lpu, '29 22 7 00000000')
@@ -245,7 +249,7 @@ test('a long press is long enough after many other commands', async () => {
 	const { lpu, t } = await startLpu1({ poll: false })
 	Module.TIMING.spacing = 10
 	cleanups.push(() => (Module.TIMING.spacing = 1))
-	await Promise.all([t.run('set_all_intensity', { intensity: 0.29 }), t.run('control_playback_release', { index: 7 })])
+	await runAll(t, ...setEvery('intensity', 29), ['control_playback_release', { index: 7 }])
 	assert.equal(t.variables.playback_intensity_1, 29)
 	await waitFor(() => lpu.commands().includes('29 22 7 01000000'), 'the press')
 	const pressed = Date.now()
@@ -259,7 +263,7 @@ test('a short press stays short with many other commands behind it', async () =>
 	Module.TIMING.spacing = 10
 	cleanups.push(() => (Module.TIMING.spacing = 1))
 	const [press, letGo] = ['29 22 7 01000000', '29 22 7 00000000']
-	await Promise.all([t.run('control_playback_go', { index: 7 }), t.run('set_all_intensity', { intensity: 0.4 })])
+	await runAll(t, ['control_playback_go', { index: 7 }], ...setEvery('intensity', 40))
 	await waitFor(() => lpu.commands().includes(press), 'the press')
 	const pressed = Date.now()
 	await waitFor(() => lpu.commands().includes(letGo), 'letting go')
@@ -276,7 +280,7 @@ test('commands for a playback stay in order, and levels of others do not hold th
 	// Run actions at once, and return what the LPU got until it has been quiet for a while
 	const run = async (...actions) => {
 		const before = lpu.commands().length
-		await Promise.all(actions.map(([id, options]) => t.run(id, options)))
+		await runAll(t, ...actions)
 		let count
 		do {
 			count = lpu.commands().length
@@ -296,7 +300,7 @@ test('commands for a playback stay in order, and levels of others do not hold th
 	)
 	// The playback has to start after everything was released, and at its new level
 	const release = await run(
-		['set_all_speed', { speed: 0.5 }],
+		...setEvery('speed', 50),
 		['release_all', {}],
 		['set_intensity', { index: 7, intensity: 20 }],
 		letGo(7),
@@ -306,11 +310,11 @@ test('commands for a playback stay in order, and levels of others do not hold th
 	const levels = release.filter((command, i) => command.split(' ')[2] === '7' && !isButton(command) && i < position)
 	assert.equal(levels.length, 2, release.slice(0, 8).join(', '))
 
-	// A tap stays a tap, whatever is next to Set All
-	const tap = await run(hold(7), ['set_all_intensity', { intensity: 0.3 }], hold(8), letGo(7), letGo(8))
+	// A tap stays a tap, however many levels are waiting
+	const tap = await run(hold(7), ...setEvery('intensity', 30), hold(8), letGo(7), letGo(8))
 	assert.ok(tap.indexOf(button(7, 0)) - tap.indexOf(button(7, 1)) < 6, tap.slice(0, 10).join(', '))
 	assert.equal(tap.length, 68)
-	const presses = await run(go(7), ['set_all_intensity', { intensity: 0.4 }], go(8), go(8))
+	const presses = await run(go(7), ...setEvery('intensity', 40), go(8), go(8))
 	assert.ok(presses.indexOf(button(7, 0)) < 25, `let go after ${presses.indexOf(button(7, 0))} commands`)
 	assert.deepEqual(presses.filter((command) => command === button(8, 1)).length, 2)
 
