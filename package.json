@@ -1,12 +1,12 @@
 {
 	"name": "visualproductions-cuety",
-	"version": "2.0.0",
+	"version": "2.1.0",
 	"main": "src/main.js",
 	"type": "module",
 	"scripts": {
 		"format": "prettier -w .",
 		"package": "companion-module-build",
-		"test": "node --test"
+		"test": "node --test --test-force-exit \"test/*.test.*js\""
 	},
 	"author": "Joseph Adams <josephdadams@gmail.com>",
 	"license": "MIT",
@@ -26,8 +26,9 @@
 		"@companion-module/base": "~2.2.2"
 	},
 	"devDependencies": {
+		"@companion-module/host": "^1.2.1",
 		"@companion-module/tools": "^3.2.2",
-		"prettier": "^3.9.9"
+		"prettier": "^3.10.3"
 	},
 	"prettier": "@companion-module/tools/.prettierrc.json",
 	"packageManager": "yarn@4.18.1"

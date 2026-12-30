@@ -1,45 +1,78 @@
-# Visual Productions Cuety
+## Visual Productions Cuety
 
-Controls the playbacks of a Visual Productions Cuety LPU over UDP.
+This module controls a Visual Productions Cuety LPU-1 or LPU-2 over the network.
 
-## Setup
+### Setup
 
-Enter the address of the device and its UDP port. The port is 7000 by default.
+Requires Companion 5.1 or later.
 
-Leave the last setting on to keep the intensities, speeds, active playbacks and cues up to date.
-When it is off, they are only read once, when the connection starts.
+- **Address**: the IP address or hostname of the LPU. The module finds out by itself which model it is.
+- **LPU-2 port**: 7000, unless your network changes it. Not used for an LPU-1.
+- **Poll for active cue and other updates**: checks the LPU's state all the time. Leave this on to be sure that nothing is missed. When it is off, the module reads everything once when it connects, and then only shows the changes the LPU reports by itself.
+- **Local port**: the port on the Companion computer that the LPU answers to. Several connections can use the same one. Only change it if the module says that another program uses it.
 
-## Actions
+It takes a few seconds after connecting to read everything.
 
-- **One playback**: set or change its intensity and speed, press or release its button, flash, release, go forward, go back, or jump to a cue
-- **All playbacks**: set the intensity or speed, or release them
-- **Blackout**: on, off or toggle
+The LPU-2 only sends its changes to the first four devices that contact it after it is powered on. If changes only show up when polling, power cycle the LPU-2 to clear that list.
 
-**Control Playback Button (Go)** holds the button for half a second, and **Control Playback Button (Release)** for one second.
+### Differences between the LPU-1 and LPU-2
 
-The intensity and speed of one playback are percentages. For all playbacks, the intensity goes from 0 to 1 and the speed from -1 to 1.
+The LPU-1 has no official way to be controlled by other systems. The module talks to it in the same way as the Cuety app, on UDP port 16945. This was worked out by watching the app, and tested with firmware 1.31 on an LPU-1 and 1.33 on an LPU-2. Another firmware version may behave differently.
 
-## Feedbacks
+These actions only work with an LPU-2, and are not shown for an LPU-1: go back, jump to cue, and setting the intensity or speed of all playbacks.
 
-- Blackout is On
-- Playback Button is pressed
-- Playback is Active
+One action works differently on an LPU-1. Go forward presses the playback's button, so it only works while the Go Mode of the playback is Go.
 
-## Variables
+The LPU-2 has an official way, which the module uses for most things. For what that can't do, it also uses the app's way: showing playback names, states, cue counts, settings and blackout, and changing the settings. If a firewall blocks port 16945, only those don't work.
 
-`N` is the number of the playback, from 1 to 64.
+### Using the Cuety app at the same time
 
-| Variable               | Contents                       |
-| ---------------------- | ------------------------------ |
-| `playback_intensity_N` | Intensity                      |
-| `playback_speed_N`     | Speed                          |
-| `playback_button_N`    | `true` while the button is on  |
-| `playback_active_N`    | `true` while the playback runs |
-| `playback_cue_N`       | Current cue                    |
-| `blackout_mode`        | `true` during a blackout       |
+The Cuety app only knows speeds in steps of 10%. While it is open and connected to an LPU, it changes any other speed to the nearest step, so 15% can turn into 10% or 20%. Use steps of 10% to avoid this. Intensity is not affected.
 
-A variable stays empty until the device has sent its value.
+### Actions
 
-## Limits
+- Set, increase or decrease the intensity or speed of a playback
+- Press a playback's button: a short press is Go, and a long press releases the playback
+- Start a playback, or release it when it is already active
+- Release a playback, or all of them
+- Flash a playback: it runs from On until Off
+- Turn blackout on or off, or toggle it
+- Change the Go Mode, Repeat, Background or Exclusive setting of a playback, which are behind PROPS in the Cuety app. This changes the setting in the LPU itself, so it stays that way
+- Go forward to the next cue, or start a playback that is stopped
+- LPU-2 only: go back, jump to a cue, or set the intensity or speed of all playbacks
 
-UDP doesn't confirm delivery, so the connection shows OK even when the device is off.
+### Feedbacks
+
+- Blackout is on
+- Any playback is active
+- Playback is active
+- Playback state: empty, stopped, starting, running or stopping
+- Playback is at a cue
+- Playback button is pressed
+- Playback setting: Go Mode, Repeat, Background or Exclusive
+- Playback value: gives the name, level, cue or state of a playback, to use in a local variable
+
+### Variables
+
+- `lpu_model`: LPU-1 or LPU-2
+- `blackout_mode`: whether blackout is on
+- `active_count`: how many playbacks are active
+- `active_playbacks` and `active_names`: which ones they are, such as `7, 23`
+
+For each playback (1 to 64):
+
+- `playback_name_1`: the name given to it in the Cuety app
+- `playback_state_1`: `empty`, `stopped`, `starting`, `running` or `stopping`
+- `playback_active_1`: whether it is active, including while it starts or stops
+- `playback_cue_1`: the current cue, or `-` when there is none
+- `playback_cues_1`: how many cues it has
+- `playback_intensity_1`: intensity, 0 to 100
+- `playback_speed_1`: speed, -100 to 100
+- `playback_button_1`: whether its button is pressed. Empty until it is first pressed
+- `playback_go_mode_1`: `go`, `toggle`, `flash` or `solo`
+- `playback_repeat_1`: `loop`, `bounce`, `random` or `off`
+- `playback_background_1` and `playback_exclusive_1`: whether these settings are on
+
+### Presets
+
+There are ready-made buttons for each playback, which show its name and light up while it is active. There are also knobs for intensity and speed, and buttons for flash, cues, playback settings, blackout, setting all playbacks and releasing everything. Buttons for actions that an LPU-1 can't do are not shown for it.
