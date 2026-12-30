@@ -39,8 +39,7 @@ The Cuety app only knows speeds in steps of 10%. While it is open and connected 
 - Turn blackout on or off, or toggle it
 - Change the Go Mode, Repeat, Background or Exclusive setting of a playback, which are behind PROPS in the Cuety app. This changes the setting in the LPU itself, so it stays that way
 - Go forward to the next cue, or start a playback that is stopped
-- Set the intensity or speed of all playbacks
-- LPU-2 only: go back, or jump to a cue
+- LPU-2 only: go back, jump to a cue, or set the intensity or speed of all playbacks
 
 ### Feedbacks
 

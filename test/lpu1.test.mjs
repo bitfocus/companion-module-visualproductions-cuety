@@ -249,8 +249,9 @@ test('a long press is long enough after many other commands', async () => {
 	const { lpu, t } = await startLpu1({ poll: false })
 	Module.TIMING.spacing = 10
 	cleanups.push(() => (Module.TIMING.spacing = 1))
-	await runAll(t, ...setEvery('intensity', 29), ['control_playback_release', { index: 7 }])
-	assert.equal(t.variables.playback_intensity_1, 29)
+	// These go first, so the press has to wait
+	const others = Array.from({ length: 50 }, (_, i) => ['release_playback', { index: i + 10 }])
+	await runAll(t, ...others, ['control_playback_release', { index: 7 }])
 	await waitFor(() => lpu.commands().includes('29 22 7 01000000'), 'the press')
 	const pressed = Date.now()
 	await waitFor(() => lpu.commands().includes('29 22 7 00000000'), 'letting go')
