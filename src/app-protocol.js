@@ -1,5 +1,5 @@
 // The binary protocol of the Cuety app, which every LPU speaks. It isn't documented: this is what the app was seen
-// to send to an LPU-1 (firmware 1.31) and an LPU-2 (firmware 1.33), and what they answered
+// to send to an LPU-1 (firmware 1.31) and an LPU-2 (firmware 1.33), and what they answered. See docs/app-protocol.md
 import { CUE_COUNT, PLAYBACK_COUNT } from './protocol.js'
 
 // Lets the tests use another port

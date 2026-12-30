@@ -13,4 +13,4 @@ Requires Node.js 26 and Yarn 4 (via corepack).
 - `yarn format` formats the code
 - `yarn package` builds the package to import in Companion
 
-`src/protocol.js` has the LPU-2's documented protocol. `src/app-protocol.js` has the one of the Cuety app, which isn't documented. Be careful when trying unknown messages with that one: some of them delete playbacks or cues straight away.
+`src/protocol.js` has the LPU-2's documented protocol. `src/app-protocol.js` has the one of the Cuety app. Visual Productions doesn't document that, so [docs/app-protocol.md](./docs/app-protocol.md) describes what was found out about it. Be careful when trying unknown messages with that one: some of them delete playbacks or cues straight away.
